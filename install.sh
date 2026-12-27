@@ -1,7 +1,7 @@
 #!/bin/bash
 # Installs the lamp remote for the current macOS user and starts it at login.
-#   ./install.sh              install or update, then test on the real lamp
-#   ./install.sh --no-test    the same, without touching the lamp
+#   ./install.sh              install or update, then test on the real lamps
+#   ./install.sh --no-test    the same, without touching the lamps
 #   ./install.sh --uninstall  stop it and remove it
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -41,7 +41,9 @@ if xcode-select -p >/dev/null 2>&1 && /usr/bin/python3 -c '' 2>/dev/null; then
 else
   PYTHON="$(command -v python3 || true)"
   if [ -z "$PYTHON" ] || [ "$PYTHON" = /usr/bin/python3 ]; then
-    echo "Python 3 is missing. Run: xcode-select --install" >&2
+    echo "Python 3 is missing. Accept the \"command line developer tools\" window that" >&2
+    echo "opens, wait for it to finish, then run this installer again." >&2
+    xcode-select --install 2>/dev/null || true
     exit 1
   fi
 fi
@@ -52,14 +54,11 @@ fi
 
 umask 077
 if [ ! -f config.json ]; then
-  read -r -p "Bridge IP address: " BRIDGE_IP
-  read -r -p "Bridge API username: " USERNAME
-  "$PYTHON" - "$BRIDGE_IP" "$USERNAME" <<'PY'
-import json, sys
-with open("config.json", "w") as f:
-    json.dump({"bridge_ip": sys.argv[1].strip(), "username": sys.argv[2].strip(),
-               "light_id": 1, "port": 8180}, f, indent=2)
-PY
+  if [ -f "$APP/config.json" ]; then
+    cp "$APP/config.json" config.json     # updating from a fresh download
+  else
+    "$PYTHON" configure.py || { echo "Not installed." >&2; exit 1; }
+  fi
 fi
 chmod 600 config.json
 PORT="$("$PYTHON" -c '
@@ -96,7 +95,7 @@ echo
 
 RESULT=0
 if [ "${1:-}" != "--no-test" ]; then
-  echo "Testing on the real lamp. It will change brightness for about 20 seconds."
+  echo "Testing on the real lamps. They will change brightness for about 45 seconds."
   "$PYTHON" "$APP/live_test.py" || RESULT=1
   if [ "$RESULT" -ne 0 ]; then
     echo

@@ -1,0 +1,32 @@
+LAMP REMOTE: HOW TO INSTALL
+
+You need a Mac, a Philips Hue Bridge, and an iPhone on the same Wi-Fi.
+
+1. Double-click the downloaded zip to unpack it, and open the folder.
+
+2. Double-click "Install.command".
+   macOS will say it can't verify the file, because it isn't from the App Store.
+   If you trust whoever sent it to you:
+     - Click Done (not Move to Trash).
+     - Open System Settings > Privacy & Security and scroll down.
+     - Next to "Install.command", click Open Anyway, and confirm.
+
+3. If macOS offers to install the "command line developer tools", accept, wait
+   for it to finish, then open Install.command again.
+
+4. Answer the questions in the window:
+     - Bridge IP address: press Return if the installer found it.
+     - Bridge API username: paste one if you have it. If not, press Return, then
+       press the button on the bridge.
+   If macOS asks to let Terminal or Python find devices on your network, allow it.
+
+5. The lamps change brightness for a short while as a test, then go back.
+
+6. On the iPhone, open the address the installer shows in Safari, tap Share, and
+   choose Add to Home Screen.
+
+The Mac must be awake and logged in for the app to work. Sleep timers and the
+daily schedule run on the bridge, so those keep going when the Mac is off.
+
+To remove it, open Terminal, type "bash " (with a space), drag install.sh into the
+window, type " --uninstall", and press Return.

@@ -1,32 +1,53 @@
 # Lamp remote for the original Hue Bridge
 
-A home-screen web app for one white Philips Hue bulb on a first-generation
+A home-screen web app for two (or more) white Philips Hue bulbs on a first-generation
 (round, 2012) Hue Bridge. A small Python server on a Mac serves the page and
 relays a fixed set of commands to the bridge. There is no cloud and nothing to
 `pip install`.
 
 ## Install (macOS)
 
+Download the project as a zip from GitHub (Code > Download ZIP), unpack it and
+double-click `Install.command`. [INSTALL.txt](INSTALL.txt) has the steps in full,
+including macOS's warning about unsigned files. Or, from a clone:
+
 ```bash
 ./install.sh
 ```
 
-It asks for the bridge's IP address and API username, saves them in
+It finds the bridge and asks for an API username (or creates one when you press
+the bridge's button), saves them in
 `config.json` (ignored by git), starts the server at every login, tests each
-feature on the lamp, and prints the address to open on the iPhone. In Safari,
+feature on the lamps, and prints the address to open on the iPhone. In Safari,
 tap Share, then Add to Home Screen.
 
 Run it again after changing `config.json` or updating the code. Use
-`--no-test` to leave the lamp alone, or `--uninstall` to remove everything.
+`--no-test` to leave the lamps alone, or `--uninstall` to remove everything.
+
+## Pairing the second bulb
+
+If the bridge knows only one bulb, the app shows a **Search for bulb** card.
+Switch the bulb on at the wall, near the bridge, and search. The new bulb
+appears by itself, usually within a minute. If it doesn't, it may still belong
+to another bridge: enter the 6-character serial number printed on it and search
+again. Then rerun `./install.sh` to test both bulbs.
 
 ## Good to know
 
-- **The Mac must be awake and logged in.** The exception is a running sleep
-  timer: the bridge itself switches the lamp off at the end.
+- **The Mac must be awake and logged in.** The exceptions are a running sleep
+  timer or a daily schedule: the bridge runs those itself.
 - **Sleep timer:** the lamp dims over 10, 20 or 30 minutes, and a timer stored
-  on the bridge then turns it off. Using the power, brightness or fade controls
-  cancels it.
+  on the bridge then turns it off. Each bulb gets its own timer, also when you
+  start both. Using a bulb's power, brightness or fade controls cancels its timer.
+- **Rename:** tap the pencil next to a bulb's name. The name is saved on the
+  bridge, so other Hue apps show it too.
+- **Every day:** pick an on time, an off time, the bulbs and a brightness. The
+  bridge stores and runs the schedule, so the phone and the Mac can both be off.
+  It keeps going until you change it or turn it off. The bulbs must stay switched
+  on at the wall, and the app warns you if the bridge's clock or time zone is wrong.
 - **Fade in** goes from the lowest level up to the last brightness you chose.
+- **Both** uses the bridge's group 0, which is every bulb paired with it. On and
+  fade in return each bulb to its own last brightness.
 - **Network:** the server listens only on the Mac's address in the bridge's
   /24 network and drops clients from anywhere else. Set `network` in
   `config.json` (for example `"10.0.0.0/16"`) if yours is larger. There is no
@@ -43,3 +64,11 @@ python3 -m unittest discover tests
 ```
 
 These use a simulated bridge. `live_test.py` checks the real one.
+
+## Making the package
+
+This zips the last commit. It can't include `config.json`, because git ignores it.
+
+```bash
+git archive --format=zip --prefix=LampRemote/ -o LampRemote.zip HEAD
+```

@@ -3,12 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Lamp</title>
+<title>Lamps</title>
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#14110f">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="Lamp">
+<meta name="apple-mobile-web-app-title" content="Lamps">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="format-detection" content="telephone=no">
 <link rel="manifest" href="/manifest.webmanifest">
@@ -19,37 +19,94 @@
 </head>
 <body>
 <main>
-  <header>
-    <h1 id="name">Lamp</h1>
-    <p id="status" role="status">Connecting…</p>
-  </header>
-
+  <h1 class="unseen">Lamps</h1>
   <p id="error" role="alert" hidden></p>
+  <p id="loading">Connecting…</p>
+  <div id="cards"></div>
 
-  <button id="power" type="button" aria-pressed="false" aria-label="Lamp power" disabled>
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v9M6.3 6.8a8 8 0 1 0 11.4 0"/></svg>
-  </button>
-
-  <section>
-    <label for="bri">Brightness <output id="level" for="bri">–</output></label>
-    <input id="bri" type="range" min="1" max="254" value="1" disabled>
-  </section>
-
-  <div class="row">
-    <button id="fade-in" type="button" disabled>Fade in</button>
-    <button id="fade-out" type="button" disabled>Fade out</button>
-    <button id="blink" type="button" disabled>Blink</button>
-  </div>
-
-  <section>
-    <h2>Dim to off over</h2>
-    <div class="row" id="sleep">
-      <button type="button" data-minutes="10" aria-pressed="false" disabled>10 min</button>
-      <button type="button" data-minutes="20" aria-pressed="false" disabled>20 min</button>
-      <button type="button" data-minutes="30" aria-pressed="false" disabled>30 min</button>
+  <form id="daily" class="card" hidden>
+    <div>
+      <h2>Every day</h2>
+      <p id="daily-status" class="status" role="status"></p>
     </div>
-    <button id="cancel" type="button" disabled>Cancel sleep timer</button>
-  </section>
+    <div id="clock" hidden>
+      <p id="clock-text"></p>
+      <button id="fix-zone" type="button">Set the bridge's time zone</button>
+    </div>
+    <div class="row">
+      <label>Turn on at <input id="daily-on" type="time" required></label>
+      <label>Turn off at <input id="daily-off" type="time" required></label>
+    </div>
+    <label>Bulbs <select id="daily-target"></select></label>
+    <div>
+      <label for="daily-bri">Brightness when it turns on</label>
+      <div class="slider">
+        <input id="daily-bri" class="bri" type="range" min="1" max="254" value="254">
+        <output id="daily-level" class="level"></output>
+      </div>
+    </div>
+    <div class="row">
+      <button id="daily-save" type="submit">Save</button>
+      <button id="daily-stop" type="button">Turn off schedule</button>
+    </div>
+  </form>
+
+  <form id="pair" class="card" hidden>
+    <h2>Add another bulb</h2>
+    <p>The bridge knows only one bulb. To add another, switch it on at the wall,
+      within a few steps of the bridge, then search.</p>
+    <label for="serial">Serial number, if a plain search doesn't find it</label>
+    <input id="serial" type="text" maxlength="6" pattern="[0-9A-Fa-f]{6}" placeholder="6 characters printed on the bulb"
+      title="6 characters: 0-9 and A-F" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false">
+    <button id="search" type="submit">Search for bulb</button>
+    <p id="search-result" role="status"></p>
+  </form>
 </main>
+
+<template id="card">
+  <section class="card">
+    <header>
+      <div>
+        <div class="title">
+          <h2 class="name"></h2>
+          <button class="edit" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l1-4L16.5 4.5l3 3L8 19z"/></svg>
+          </button>
+        </div>
+        <p class="status"></p>
+      </div>
+      <button class="power" type="button" aria-pressed="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v9M6.3 6.8a8 8 0 1 0 11.4 0"/></svg>
+      </button>
+    </header>
+    <form class="rename" hidden>
+      <input type="text" maxlength="32" required aria-label="New name" autocomplete="off" enterkeyhint="done">
+      <div class="row">
+        <button class="save-name" type="submit">Save name</button>
+        <button class="cancel-name" type="button">Cancel</button>
+      </div>
+    </form>
+    <div class="row onoff">
+      <button class="on" type="button">On</button>
+      <button class="off" type="button">Off</button>
+    </div>
+    <div class="slider">
+      <input class="bri" type="range" min="1" max="254" value="1">
+      <output class="level"></output>
+    </div>
+    <div class="row">
+      <button class="fade-in" type="button">Fade in</button>
+      <button class="fade-out" type="button">Fade out</button>
+      <button class="blink" type="button">Blink</button>
+    </div>
+    <div class="row sleep" role="group" aria-label="Sleep timer: dim to off">
+      <span aria-hidden="true">Sleep</span>
+      <button type="button" data-minutes="10" aria-label="Sleep in 10 minutes">10 min</button>
+      <button type="button" data-minutes="20" aria-label="Sleep in 20 minutes">20 min</button>
+      <button type="button" data-minutes="30" aria-label="Sleep in 30 minutes">30 min</button>
+    </div>
+    <button class="cancel" type="button" hidden>Cancel sleep timer</button>
+  </section>
+</template>
 </body>
 </html>
