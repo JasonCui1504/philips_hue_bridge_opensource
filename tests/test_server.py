@@ -258,6 +258,18 @@ class AppTest(unittest.TestCase):
             self.post("/api/sleep", {"target": "all", "minutes": 10}, 502)
             self.assertEqual(len(self.bridge.schedules), left)
 
+    def test_bridge_whose_schedule_list_lags(self):
+        self.bridge.lag = 3
+        with mock.patch.object(server.Bridge, "pause", .01):
+            for minutes in (10, 20, 30, 10):
+                state = self.post("/api/sleep", {"target": "all", "minutes": minutes})
+                self.assertEqual([b["sleep"]["minutes"] for b in state["lamps"]], [minutes] * 2)
+            state = self.post("/api/sleep/cancel", {"target": "all"})
+            self.assertEqual([b["sleep"] for b in state["lamps"]], [None, None])
+            for on in ("18:00", "19:00"):
+                state = self.post("/api/daily", {"target": "all", "on": on, "off": "21:00", "bri": 9})
+                self.assertEqual(state["daily"]["on"], on)
+
     def test_early_firmware_lists_schedule_names_only(self):
         self.bridge.names_only = True
         self.post("/api/daily", {"target": "all", "on": "18:00", "off": "21:00", "bri": 100})

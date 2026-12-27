@@ -109,6 +109,8 @@ def mac_timezone():
 class Bridge:
     """Minimal v1 API client. Never puts the username in an error or a log."""
 
+    pause = 0.5         # seconds between looks at the schedule list
+
     def __init__(self, ip, username, port=80, timeout=4):
         self.ip, self.port, self.timeout = ip, port, timeout
         self.username = username
@@ -138,6 +140,29 @@ class Bridge:
                 if isinstance(item, dict) and "error" in item:
                     self._raise(item["error"])
         return reply
+
+    def settle(self, present=(), absent=()):
+        """Wait until the bridge's list shows schedules just stored or deleted.
+
+        An old bridge can lag. A sleep timer that outlives its deletion would switch
+        the lamps off early, so deleting is repeated and must succeed.
+        """
+        for attempt in range(10):
+            listed = self.call("GET", "/schedules")
+            extra = [sid for sid in absent if sid in listed]
+            if not extra and all(sid in listed for sid in present):
+                return
+            if attempt == 0:
+                log("the bridge's schedule list is behind, waiting")
+            time.sleep(self.pause)
+            for sid in extra if attempt % 3 == 2 else ():
+                try:
+                    self.call("DELETE", "/schedules/" + sid)
+                except AppError as e:
+                    if e.code != "not_found":
+                        raise
+        if extra:
+            raise AppError("The Hue Bridge didn't delete an old schedule. Try again.")
 
     @staticmethod
     def _raise(error):
@@ -296,7 +321,7 @@ class Lamps:
     def _timer(self, lid):
         now = time.time()
         live = [t for t in (self.timers or {}).values() if t[0] == lid and t[1] > now]
-        return min(live, key=lambda t: t[1]) if live else None
+        return max(live, key=lambda t: t[1] - t[2]) if live else None      # the newest
 
     @staticmethod
     def _dimmed(timer):
@@ -307,15 +332,16 @@ class Lamps:
     def _delete_timers(self, ids, keep=()):
         if self.timers is None:
             self._read_timers()
-        for sid, timer in list(self.timers.items()):
-            if timer[0] not in ids or sid in keep:
-                continue
+        old = [s for s, t in self.timers.items() if t[0] in ids and s not in keep]
+        for sid in old:
             try:
                 self.bridge.call("DELETE", "/schedules/" + sid)
             except AppError as e:
                 if e.code != "not_found":   # already fired and removed itself
                     raise
             del self.timers[sid]
+        if old or keep:
+            self.bridge.settle(keep, old)
 
     def _running_fade(self, lid, state):
         """The bulb's current fade, dropped once finished or overridden elsewhere."""
@@ -563,15 +589,16 @@ class Lamps:
         raise AppError("The bridge didn't report its clock, so it can't run a schedule.")
 
     def _delete_daily(self, keep=()):
-        for sid in list(self.daily_on_bridge):
-            if sid in keep:
-                continue
+        old = [sid for sid in self.daily_on_bridge if sid not in keep]
+        for sid in old:
             try:
                 self.bridge.call("DELETE", "/schedules/" + sid)
             except AppError as e:
                 if e.code != "not_found":
                     raise
             del self.daily_on_bridge[sid]
+        if old or keep:
+            self.bridge.settle(keep, old)
 
     def set_daily(self, target, on, off, bri):
         """Store the pair on the bridge, which then runs it without this server."""
@@ -599,7 +626,7 @@ class Lamps:
                 raise
             self.daily = {"target": target, "on": on, "off": off, "bri": bri}
             self._save()
-            self._delete_daily()        # the previous pair
+            self._delete_daily(keep=created)    # the previous pair
 
     def stop_daily(self):
         with self.lock:

@@ -38,10 +38,12 @@ def main():
             raise RuntimeError(data.get("error", "HTTP %d" % response.status))
         return data
 
-    def check(label, ok):
+    failures = []
+
+    def check(label, ok):       # goes on after a failure, so one run shows them all
         print("ok   " if ok else "FAIL ", label, flush=True)
         if not ok:
-            raise RuntimeError("the bridge didn't report the expected state")
+            failures.append(label)
 
     bridge = server.Bridge(config["bridge_ip"], config["username"], config["bridge_port"])
 
@@ -79,11 +81,18 @@ def main():
 
         def step(name, path, body, expected):
             others = [lamp["id"] for lamp in lamps if lamp["id"] not in ids]
-            untouched = view(call("/api/state"), others)
-            state = call(path, dict(body, target=target))
-            check(name, all(expected(lamp) for lamp in view(state, ids)))
+            try:
+                untouched = view(call("/api/state"), others)
+                state = call(path, dict(body, target=target))
+            except RuntimeError as e:
+                print("      Error: %s" % e)
+                return check(name, False)
+            passed = all(expected(lamp) for lamp in view(state, ids))
+            if not passed:
+                print("      Reported: %s" % json.dumps(view(state, ids)))
+            check(name, passed)
             if view(state, others) != untouched:
-                raise RuntimeError("another bulb changed too")
+                check("  and left the other bulbs alone", False)
 
         def fading(direction):
             return lambda lamp: lamp["fade"] and lamp["fade"]["direction"] == direction
@@ -117,15 +126,17 @@ def main():
         """Store a daily schedule due 12 hours from now, then remove it."""
         print("\nDaily schedule")
         at = time.strftime("%H:%M", time.localtime(time.time() + 12 * 3600))
+        shift = server.Lamps(bridge)._clock_shift()     # also sets a missing time zone
         reply = bridge.call("POST", "/schedules", server.daily_schedule(
             bridge.username, "Lamp remote test", server.ALL, at, {"on": False}))
-        shift = server.Lamps(bridge)._clock_shift()
         sid = str(reply[0]["success"]["id"])
         try:
+            bridge.settle(present=[sid])
             stored = bridge.call("GET", "/schedules").get(sid, {})
             check("Accepted by the bridge", stored.get("localtime") == "W127/T%s:00" % at)
         finally:
             bridge.call("DELETE", "/schedules/" + sid)
+            bridge.settle(absent=[sid])
         if abs(shift) >= server.CLOCK_TOLERANCE:
             print("NOTE  The bridge's clock is %d min %s. The app corrects schedules for this."
                   % (abs(shift), "ahead" if shift > 0 else "behind"))
@@ -133,15 +144,19 @@ def main():
 
     problems = []
     usable = [lamp for lamp in lamps if lamp["reachable"]]
+    groups = [(lamp["id"], [lamp["id"]], "%s (ID %s)" % (lamp["name"], lamp["id"]))
+              for lamp in usable]
+    if len(usable) > 1 and len(usable) == len(lamps):
+        groups.append((server.ALL, [lamp["id"] for lamp in lamps], "All bulbs together"))
     try:
-        for lamp in usable:
-            exercise(lamp["id"], [lamp["id"]], "%s (ID %s)" % (lamp["name"], lamp["id"]))
-        if len(usable) > 1 and len(usable) == len(lamps):
-            exercise(server.ALL, [lamp["id"] for lamp in lamps], "All bulbs together")
-        daily_schedule()
-    except (RuntimeError, server.AppError, OSError) as e:
-        print("FAIL ", e)
-        problems.append("a feature failed")
+        for part, args in [(exercise, g) for g in groups] + [(daily_schedule, ())]:
+            try:
+                part(*args)
+            except (RuntimeError, server.AppError, OSError) as e:
+                print("FAIL ", e)
+                failures.append(str(e))
+        if failures:
+            problems.append("%d checks failed" % len(failures))
     finally:
         print()
         try:

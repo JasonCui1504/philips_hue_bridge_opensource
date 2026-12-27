@@ -112,8 +112,6 @@ input::-webkit-date-and-time-value { margin: 0; text-align: left; }
 
 /* Hue */
 .onoff button { min-height: 62px; font-size: 19px; }
-.sleep { grid-template-columns: auto; align-items: center; }
-.sleep span { padding: 0 4px; color: var(--muted); }
 .power { flex: none; display: grid; place-items: center; width: 66px; height: 66px; border-radius: 50%; }
 .power svg { width: 30px; }
 .unreachable .status { color: #ff9c8a; }
