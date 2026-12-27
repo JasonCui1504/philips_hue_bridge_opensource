@@ -192,14 +192,6 @@ const hue = new Side("hue", (state) => {
   }
   for (const card of cards.values()) card.render();
 
-  const sleeping = state ? state.bulbs.filter((b) => b.sleep) : [];
-  $("hue-upcoming").hidden = !sleeping.length;
-  showList($("hue-upcoming").querySelector("ul"), sleeping.map((b) => ({
-    key: b.id,
-    text: `${b.name} off in ${duration(hue.left(b.sleep.seconds_left))}`,
-    buttons: [["Cancel", `Cancel sleep timer for ${b.name}`, () => hue.send("sleep/cancel", { target: b.id })]],
-  })));
-
   renderHueWeekly(state);
   $("pair").hidden = !state || state.bulbs.length > 1;
   if (!$("pair").hidden) {
@@ -265,9 +257,6 @@ class Card {
     this.tap(".fade-in", "fade", () => ({ direction: "in" }));
     this.tap(".fade-out", "fade", () => ({ direction: "out" }));
     this.tap(".blink", "blink", () => ({}));
-    for (const minutes of [10, 20, 30]) {
-      this.tap(`[data-minutes="${minutes}"]`, "sleep", () => ({ minutes }));
-    }
 
     const slider = this.q(".bri");
     slider.addEventListener("input", () => {
@@ -323,7 +312,6 @@ class Card {
 
   describe(bulb) {
     if (!bulb.reachable) return "Unreachable. Is it on at the wall?";
-    if (bulb.sleep) return `Dimming, off in ${duration(hue.left(bulb.sleep.seconds_left))}`;
     if (bulb.fade) return `Fading ${bulb.fade.direction}, ${hue.left(bulb.fade.seconds_left)} s left`;
     return bulb.on ? "On" : "Off";
   }
@@ -359,12 +347,6 @@ class Card {
     this.q(".power").setAttribute("aria-pressed", String(lit.length > 0));
     this.q(".on").classList.toggle("lit", lit.length === bulbs.length);
     this.q(".fade-out").disabled = !lit.length;
-    const canSleep = lit.some((b) => b.reachable && !(b.fade && b.fade.direction === "out"));
-    for (const button of this.el.querySelectorAll("[data-minutes]")) {
-      button.disabled = !canSleep;
-      button.setAttribute("aria-pressed", String(lit.length > 0 &&
-        lit.every((b) => b.sleep && b.sleep.minutes === Number(button.dataset.minutes))));
-    }
   }
 }
 
@@ -577,6 +559,6 @@ document.addEventListener("visibilitychange", refreshAll);
 window.addEventListener("pageshow", refreshAll);
 setInterval(refreshAll, POLL_MS);
 setInterval(() => {
-  if (!hue.panel.hidden && hue.state && (hue.state.searching || hue.state.bulbs.some((b) => b.fade || b.sleep))) hue.render();
+  if (!hue.panel.hidden && hue.state && (hue.state.searching || hue.state.bulbs.some((b) => b.fade))) hue.render();
   if (!wemo.panel.hidden && wemo.state && wemo.state.upcoming.length) wemo.render();
 }, 1000);

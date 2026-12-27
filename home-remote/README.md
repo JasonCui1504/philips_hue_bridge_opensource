@@ -29,7 +29,6 @@ ignores both.
 | The whole app, in both tabs | Hue weekly schedules: the bridge runs them |
 | Wemo timers, auto-off and away mode | Wemo weekly schedules: the plug runs them |
 | | Hue 30-second fades already started |
-| | Hue sleep timers already started |
 | | Wall switches, the button on the plug, and other apps |
 
 A Wemo action that is more than a minute late is skipped, never run late, and listed
@@ -38,13 +37,11 @@ auto-off for anything that is unsafe when left on, such as a heater or an iron.
 
 ## How it behaves
 
-- **Hue sleep timer:** the bulb dims over the period, then a schedule on the bridge
-  turns it off. Each bulb has its own. Power, brightness or a fade cancels it.
-- **Hue weekly schedules** are stored on the bridge. If it has no time zone, the app
-  gives it the Mac's, because it refuses schedules without one. If its clock is wrong, the app
-  moves the stored times to match, and rechecks every 10 minutes while the Mac is
-  awake at home. If the bridge loses its time in a power cut while the Mac is away,
-  the schedules can run at the wrong time until the Mac is back.
+- **Hue weekly schedules** are stored on the bridge. The bridge refuses them without a
+  time zone and never runs them without the time, and an old one no longer gets the
+  time from the internet. So the app sets both from the Mac when they are missing or
+  wrong, and rechecks every 10 minutes while the Mac is awake at home. After a power
+  cut the bridge probably runs no schedules until the Mac is back.
 - **Auto-off** counts from the moment the plug comes on, however it was turned on.
 - **Away mode** switches the plug on and off at random within the times you set, every
   evening until you stop it. Weekly schedules and timers keep running alongside it.
@@ -68,4 +65,5 @@ forward a router port to it.
 python3 -m unittest discover tests
 ```
 
-These use simulated devices. `live_test.py` checks the real ones, and asks first.
+These use simulated devices. `live_test.py` checks the real ones, and asks first. It
+waits for a real schedule to switch a bulb and the plug, so it takes about 4 minutes.

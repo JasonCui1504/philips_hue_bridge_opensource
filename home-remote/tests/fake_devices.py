@@ -1,5 +1,6 @@
 """Stand-ins for the Hue Bridge and the Wemo plug."""
 import base64
+import calendar
 import io
 import json
 import os
@@ -48,9 +49,29 @@ class FakeBridge(Fake):
         self.lag = 0
         self.names_only = False     # very early firmware lists schedules like that
         self.timezone = "Europe/Paris"      # "none" is a bridge that was never told
+        self.clock_set, self.clock_locked = True, False     # unset, it sits in 1970
+        self.one_per_name = False   # drops a schedule whose name is taken, but says "success"
         self.presses = 1        # requests for a username before the button is pressed
         for _ in range(bulbs):
             self.add()
+
+    def times(self):
+        now = time.time() + self.clock_error if self.clock_set else 0
+        return time.gmtime(now), time.localtime(now) if self.clock_set else time.gmtime(0)
+
+    def run_schedules(self):
+        """Run the weekly schedules by the bridge's own clock, until the program ends."""
+        last = None
+        while True:
+            now = self.times()[1]
+            minute = time.strftime("T%H:%M:00", now)
+            for item in list(self.schedules.values()) if minute != last else ():
+                mask, _, at = item["localtime"][1:].partition("/")
+                if self.clock_set and at == minute and int(mask) & 64 >> now.tm_wday:
+                    BridgeHandler.switch(self, item["command"]["address"].split("/", 3)[3],
+                                         item["command"]["body"])
+            last = minute
+            time.sleep(.5)
 
     def add(self):
         n = str(len(self.lights) + 1)
@@ -94,13 +115,18 @@ class BridgeHandler(Quiet):
         if self.command == "GET" and path in ("lights", "schedules"):
             return self.answer(json.dumps(getattr(b, path)).encode())
         if (self.command, path) == ("GET", "config"):
-            now, form = time.time() + b.clock_error, "%Y-%m-%dT%H:%M:%S"
+            form, (utc, local) = "%Y-%m-%dT%H:%M:%S", b.times()
             return self.answer(json.dumps({
-                "UTC": time.strftime(form, time.gmtime(now)),
-                "timezone": b.timezone, "localtime": "none" if b.timezone == "none" else
-                time.strftime(form, time.localtime(now))}).encode())
+                "UTC": time.strftime(form, utc), "timezone": b.timezone,
+                "localtime": "none" if b.timezone == "none" else time.strftime(form, local),
+            }).encode())
         if (self.command, path) == ("PUT", "config"):
-            b.timezone = body["timezone"]
+            if "UTC" in body and b.clock_locked:
+                return self.error(6, "parameter, UTC, not available")
+            if "UTC" in body:
+                sent = calendar.timegm(time.strptime(body["UTC"], "%Y-%m-%dT%H:%M:%S"))
+                b.clock_set, b.clock_error = True, round((sent - time.time()) / 60) * 60
+            b.timezone = body.get("timezone", b.timezone)
             return self.ok()
         if self.command == "PUT" and parts[0] == "schedules" and parts[1] in b.schedules:
             b.schedules[parts[1]].update(body)
@@ -118,7 +144,9 @@ class BridgeHandler(Quiet):
                 return self.error(6, "parameter, autodelete, not available")
             assert len(body["name"]) <= 32 and len(body["description"]) <= 64
             sid, b.next_id = str(b.next_id), b.next_id + 1
-            b.schedules[sid] = body
+            if not b.one_per_name or body["name"] not in [
+                    item["name"] for item in b.schedules.values()]:
+                b.schedules[sid] = body
             return self.ok({"id": sid})
         if self.command == "DELETE" and parts[0] == "schedules":
             if parts[1] not in b.schedules:
@@ -126,16 +154,20 @@ class BridgeHandler(Quiet):
             b.ghosts[parts[1]] = [b.schedules.pop(parts[1]), b.lag]
             return self.ok()
         if self.command == "PUT" and path == "groups/0/action":
-            chosen = list(b.lights.values())
+            pass
         elif self.command == "PUT" and parts[0] == "lights" and parts[1] in b.lights:
-            chosen = [b.lights[parts[1]]]
-            if "bri" in body and not body.get("on", chosen[0]["state"]["on"]):
+            if "bri" in body and not body.get("on", b.lights[parts[1]]["state"]["on"]):
                 return self.error(201, "parameter not modifiable, device is off")
         else:
             return self.error(3, "resource not available")
-        for light in chosen:
-            light["state"].update({k: v for k, v in body.items() if k in ("on", "bri")})
+        self.switch(b, path, body)
         self.ok()
+
+    @staticmethod
+    def switch(bridge, path, body):
+        for light in bridge.lights.values() if path == "groups/0/action" else [
+                bridge.lights[path.split("/")[1]]]:
+            light["state"].update({k: v for k, v in body.items() if k in ("on", "bri")})
 
     do_GET = do_PUT = do_POST = do_DELETE = handle_any
 

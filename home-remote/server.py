@@ -14,7 +14,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from common import AppError, Store, log
-from hue import ALL, SLEEP_MINUTES, Bridge, Hue
+from hue import ALL, Bridge, Hue
 from wemo import PORTS, Plug, Wemo
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -124,8 +124,6 @@ HUE = {
     "brightness": lambda h, b: h.brightness(bulb(b), need(b, "bri", whole(1, 254))),
     "fade": lambda h, b: h.fade(bulb(b), need(b, "direction", one_of("in", "out"))),
     "blink": lambda h, b: h.blink(bulb(b)),
-    "sleep": lambda h, b: h.sleep(bulb(b), need(b, "minutes", one_of(*SLEEP_MINUTES))),
-    "sleep/cancel": lambda h, b: h.cancel_sleep(bulb(b)),
     "weekly": lambda h, b: h.add_weekly(
         bulb(b), need(b, "days", weekdays), need(b, "time", clock), need(b, "on", flag),
         need(b, "bri", whole(1, 254))),

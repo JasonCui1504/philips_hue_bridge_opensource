@@ -23,7 +23,7 @@ PART 1: THE MAC
   6. It looks for the Hue Bridge. Press Return if it found it.
   7. At "Hue username", press Return, then press the round button on the bridge.
   8. It looks for the Wemo plug. Press Return if it found it.
-  9. It offers to test the devices. Type y and press Return, or just press Return to
+  9. It offers to test the devices, which takes about 4 minutes. Type y and press Return, or just press Return to
      skip it. Skip it if something on the plug must not be switched off and on.
  10. It ends with an address such as http://Your-Mac.local:8190/. Keep it on screen.
 

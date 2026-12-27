@@ -90,7 +90,7 @@ class HueTest(Base):
 
     def test_state(self):
         self.bridge.lights["2"]["state"]["reachable"] = False
-        same = {"on": True, "bri": 200, "fade": None, "sleep": None}
+        same = {"on": True, "bri": 200, "fade": None}
         self.assertEqual(self.get("hue"), {"searching": 0, "weekly": [], "bulbs": [
             {"id": "1", "name": "Lux Lamp 1", "reachable": True, **same},
             {"id": "2", "name": "Lux Lamp 2", "reachable": False, **same}]})
@@ -143,49 +143,6 @@ class HueTest(Base):
         state = self.post("hue/power", target="all", on=True)
         self.assertEqual([b["bri"] for b in state["bulbs"]], [200, 90])
 
-    def test_sleep_both_then_take_over_one(self):
-        for minutes in (10, 20, 30):
-            state = self.post("hue/sleep", target="all", minutes=minutes)
-            self.assertEqual([b["sleep"]["minutes"] for b in state["bulbs"]], [minutes] * 2)
-            self.assertEqual(self.puts(), [("lights/%d/state" % i,
-                                           {"bri": 1, "transitiontime": minutes * 600})
-                                          for i in (1, 2)])
-            self.assertEqual(len(self.bridge.schedules), 2)
-        item = list(self.bridge.schedules.values())[1]
-        self.assertEqual(item["localtime"], "PT00:30:00")
-        self.assertEqual(item["command"], {"address": "/api/%s/lights/2/state" % USER,
-                                           "method": "PUT", "body": {"on": False}})
-        state = self.post("hue/brightness", target="1", bri=9)
-        self.assertEqual([bool(b["sleep"]) for b in state["bulbs"]], [False, True])
-
-    def test_cancel_sleep_after_restart_holds_the_level(self):
-        self.get("hue")
-        self.post("hue/sleep", target="1", minutes=10)
-        now = time.time()
-        with mock.patch.object(hue.time, "time", lambda: now + 300):
-            again = self.new_hue()
-            self.assertAlmostEqual(again.status()["bulbs"][0]["bri"], 100, delta=2)
-            again.cancel_sleep("1")
-        self.assertAlmostEqual(self.puts()[-1][1]["bri"], 100, delta=2)
-        self.assertEqual(self.bridge.schedules, {})
-        self.assertEqual(self.store.data["hue"]["levels"]["1"], 200)
-
-    def test_failed_sleep_leaves_nothing_behind(self):
-        self.bridge.fail = ("POST", "schedules")
-        self.post("hue/sleep", 502, target="all", minutes=10)
-        self.assertEqual(self.puts(), [])
-        self.bridge.fail = ("PUT", "lights")
-        self.post("hue/sleep", 502, target="all", minutes=10)
-        self.assertEqual(self.bridge.schedules, {})
-
-    def test_sleep_needs_a_lit_bulb_and_leaves_other_schedules(self):
-        self.bridge.schedules["99"] = {"name": "Wake up"}
-        self.bridge.lights["1"]["state"]["on"] = False
-        self.assertEqual(self.post("hue/sleep", 409, target="1", minutes=10)["code"], "off")
-        self.post("hue/sleep", target="all", minutes=10)
-        self.post("hue/sleep/cancel", target="all")
-        self.assertEqual(list(self.bridge.schedules), ["99"])
-
     WEEKLY = {"target": "all", "days": [6, 0], "time": "18:05", "on": True, "bri": 120}
 
     def test_weekly_is_stored_on_the_bridge(self):
@@ -205,29 +162,25 @@ class HueTest(Base):
     def test_weekly_delete_only_our_own(self):
         self.bridge.schedules["99"] = {"name": "Wake up"}
         self.post("hue/weekly", **self.WEEKLY)
-        self.post("hue/sleep", target="all", minutes=10)
-        self.post("hue/power", target="all", on=False)      # cancels sleep, not weekly
+        self.post("hue/power", target="all", on=False)
         self.post("hue/weekly/delete", 404, id=99)
         self.assertEqual(self.post("hue/weekly/delete", id=1)["weekly"], [])
         self.assertEqual(list(self.bridge.schedules), ["99"])
 
-    def test_finished_sleep_timers_are_cleaned_up(self):
-        self.post("hue/sleep", target="all", minutes=10)
-        item = self.bridge.schedules["1"]
-        item["description"] = re.sub(r"end=\d+", "end=%d" % (time.time() - 300),
-                                     item["description"])       # a bridge that kept it
-        self.hue.sync_weekly()
-        self.assertEqual(list(self.bridge.schedules), ["2"])
+    def test_old_sleep_timers_are_cleaned_up(self):
+        for run in (self.hue.sync_weekly, lambda: self.post("hue/weekly", **self.WEEKLY)):
+            self.bridge.schedules.update({"98": {"name": "Home remote sleep", "command": {}},
+                                          "99": {"name": "Wake up"}})
+            run()
+            self.assertNotIn("98", self.bridge.schedules)
+            self.assertIn("99", self.bridge.schedules)
 
     def test_missing_time_zone_is_set_once(self):
         with mock.patch.object(hue, "mac_timezone", return_value="America/New_York"):
-            for path, body in (("sleep", {"target": "all", "minutes": 10}),
-                               ("weekly", self.WEEKLY)):
-                self.bridge.timezone = "none"
-                self.bridge.writes.clear()
-                self.post("hue/" + path, **body)
-                self.assertEqual(self.bridge.writes[0],
-                                 ("PUT", "config", {"timezone": "America/New_York"}))
+            self.bridge.timezone = "none"
+            self.post("hue/weekly", **self.WEEKLY)
+            self.assertEqual(self.bridge.writes[0],
+                             ("PUT", "config", {"timezone": "America/New_York"}))
             self.bridge.writes.clear()
             self.post("hue/weekly", **self.WEEKLY)
             self.assertNotIn("config", [w[1] for w in self.bridge.writes])
@@ -235,27 +188,46 @@ class HueTest(Base):
         with mock.patch.object(hue, "mac_timezone", return_value=None):
             self.assertIn("timezone has not", self.post("hue/weekly", 502, **self.WEEKLY)["error"])
 
+    def test_clock_that_was_never_set(self):
+        self.hue.bridge.pause = .01
+        self.bridge.clock_set = False
+        self.post("hue/weekly", **self.WEEKLY)
+        self.assertTrue(self.bridge.clock_set)
+        self.assertEqual(self.bridge.schedules["1"]["localtime"], "W065/T18:05:00")
+        self.bridge.clock_set = False       # a power cut
+        self.hue.sync_weekly()
+        self.assertTrue(self.bridge.clock_set)
+        self.bridge.clock_set, self.bridge.clock_locked = False, True
+        self.assertIn("isn't running", self.post("hue/weekly", 502, **self.WEEKLY)["error"])
+        self.assertEqual(len(self.bridge.schedules), 1)
+
+    def test_every_schedule_is_kept(self):
+        self.bridge.one_per_name, self.hue.bridge.pause = True, .01
+        for i in range(1, 4):
+            self.assertEqual(len(self.post("hue/weekly", **self.WEEKLY)["weekly"]), i)
+        with mock.patch.object(hue.secrets, "token_hex", return_value="same"):
+            self.post("hue/weekly", **self.WEEKLY)
+            self.assertIn("didn't keep", self.post("hue/weekly", 502, **self.WEEKLY)["error"])
+
+    def test_bridge_that_replaces_a_schedule(self):
+        self.hue.bridge.pause = .01
+        self.post("hue/weekly", **self.WEEKLY)
+        self.bridge.next_id = 1
+        self.assertIn("earlier", self.post("hue/weekly", 502, **self.WEEKLY)["error"])
+
     def test_bridge_whose_schedule_list_lags(self):
         self.bridge.lag, self.hue.bridge.pause = 3, .01
-        for minutes in (10, 20, 30, 10):
-            state = self.post("hue/sleep", target="all", minutes=minutes)
-            self.assertEqual([b["sleep"]["minutes"] for b in state["bulbs"]], [minutes] * 2)
-        state = self.post("hue/sleep/cancel", target="all")
-        self.assertEqual([b["sleep"] for b in state["bulbs"]], [None, None])
         self.post("hue/weekly", **self.WEEKLY)
-        self.assertEqual(self.post("hue/weekly/delete", id=self.bridge.next_id - 1)["weekly"], [])
+        self.assertEqual(self.post("hue/weekly/delete", id=1)["weekly"], [])
         self.bridge.lag = 99
-        self.post("hue/sleep", target="1", minutes=10)
-        self.assertIn("didn't delete", self.post("hue/sleep", 502, target="1", minutes=20)["error"])
+        self.post("hue/weekly", **self.WEEKLY)
+        self.assertIn("didn't delete", self.post("hue/weekly/delete", 502, id=2)["error"])
 
     def test_early_firmware_lists_schedule_names_only(self):
         self.bridge.names_only = True
         self.bridge.schedules["99"] = {"name": "Wake up"}
-        self.post("hue/sleep", target="1", minutes=10)
         state = self.post("hue/weekly", **self.WEEKLY)
-        self.assertEqual((len(state["weekly"]), state["bulbs"][0]["sleep"]["minutes"]), (1, 10))
         self.post("hue/weekly/delete", id=state["weekly"][0]["id"])
-        self.post("hue/sleep/cancel", target="1")
         self.assertEqual(list(self.bridge.schedules), ["99"])
 
     def test_blocked_by_macos(self):
@@ -284,15 +256,17 @@ class HueTest(Base):
                 ([4], "12:00", hue.WEEK * 52 + 5, "W004/T12:05:00")):
             self.assertEqual(hue.bridge_time(days, at, shift), expected)
 
-    def test_weekly_follows_the_bridge_clock(self):
-        self.bridge.clock_error = 86400
+    def test_weekly_follows_a_clock_that_cannot_be_set(self):
+        self.hue.bridge.pause = .3          # long enough to see the clock running
+        self.bridge.clock_locked, self.bridge.clock_error = True, 86400
         self.post("hue/weekly", **self.WEEKLY)
         self.assertEqual(self.bridge.schedules["1"]["localtime"], "W096/T18:05:00")
-        self.hue.sync_weekly()
-        self.assertEqual(len(self.bridge.writes), 1)        # nothing to correct
         self.bridge.clock_error = 0
         self.hue.sync_weekly()
         self.assertEqual(self.bridge.schedules["1"]["localtime"], "W065/T18:05:00")
+        self.bridge.writes.clear()
+        self.hue.sync_weekly()
+        self.assertEqual(self.bridge.writes, [])        # nothing to correct
         self.assertEqual(self.get("hue")["weekly"][0]["time"], "18:05")
 
     def test_pairing(self):
@@ -576,7 +550,7 @@ class WebTest(Base):
         for path, body in (
                 ("hue/brightness", {"target": "1", "bri": 0}), ("hue/power", {"target": "1", "on": 1}),
                 ("hue/brightness", {"target": "1", "bri": 255}), ("hue/blink", {"target": "1/../2"}),
-                ("hue/sleep", {"target": "1", "minutes": 15}), ("hue/search", {"serial": "xyz"}),
+                ("hue/search", {"serial": "xyz"}),
                 ("hue/weekly", {**day, "target": "1", "bri": 0}), ("hue/weekly", {**day, "bri": 9}),
                 ("wemo/power", {}), ("wemo/timer", {"minutes": 0, "on": True}),
                 ("wemo/timer", {"minutes": 1441, "on": True}), ("wemo/timer", {"minutes": True, "on": True}),

@@ -4,6 +4,7 @@ import http.client
 import json
 import os
 import re
+import secrets
 import threading
 import time
 
@@ -12,9 +13,8 @@ from common import AppError, log, unreachable
 ALL = "all"
 FADE_SECONDS = 30
 SEARCH_SECONDS = 60
-SLEEP_MINUTES = (10, 20, 30)
-SCHEDULE_NAME = "Home remote sleep"
 WEEKLY_NAME = "Home remote weekly"
+OLD_TIMER_NAME = "Home remote sleep"     # from earlier versions, deleted when seen
 MAX_WEEKLY = 40
 WEEK = 7 * 1440             # minutes
 CLOCK_TOLERANCE = 2         # minutes
@@ -38,6 +38,14 @@ def mac_timezone():
     """This computer's time zone, such as America/New_York, or None."""
     m = re.search(r"zoneinfo/([A-Za-z0-9_+/-]+)$", os.path.realpath("/etc/localtime"))
     return m and m[1]
+
+
+def clock(config, key):
+    """A bridge time as seconds, or None. Local times are read as if they were UTC."""
+    try:
+        return calendar.timegm(time.strptime(config.get(key), "%Y-%m-%dT%H:%M:%S"))
+    except (TypeError, ValueError):
+        return None
 
 
 class Bridge:
@@ -79,8 +87,8 @@ class Bridge:
     def settle(self, present=(), absent=()):
         """Wait until the bridge's list shows schedules just stored or deleted.
 
-        An old bridge can lag. A sleep timer that outlives its deletion would switch
-        the lamps off early, so deleting is repeated and must succeed.
+        An old bridge can lag. A schedule that outlives its deletion would keep
+        switching the lamps, so deleting is repeated and must succeed.
         """
         for attempt in range(10):
             listed = self.call("GET", "/schedules")
@@ -116,7 +124,7 @@ class Hue:
         self.ids = []
         self.fades = {}         # light ID: (direction, monotonic end)
         self.weekly = {}        # schedule ID: (settings, time as stored on the bridge)
-        self.timers = {}        # schedule ID: (light ID, end, seconds, starting level)
+        self.old_timers = []    # schedule IDs
         self.loaded = False
         self.search_end = 0
 
@@ -139,43 +147,40 @@ class Hue:
                 schedules[sid] = self.bridge.call("GET", "/schedules/" + sid)
         return schedules
 
-    def _read_timers(self):
-        self.timers, self.weekly = {}, {}
+    def _read_weekly(self):
+        self.weekly, self.old_timers = {}, []
         for sid, item in self._schedules().items():
-            # Progress is kept in the description, so it survives a restart.
-            m = re.fullmatch(r"light=(\d+) end=(\d+) secs=(\d+) from=(\d+)",
-                             item.get("description", ""))
-            if item.get("name") == SCHEDULE_NAME and m:
-                self.timers[sid] = (m[1], int(m[2]), max(1, int(m[3])), int(m[4]))
+            name = item.get("name", "")
+            if name == OLD_TIMER_NAME:
+                self.old_timers.append(sid)
             m = re.fullmatch(r"target=(\w+) days=([0-6]+) at=(\d\d:\d\d)",
                              item.get("description", ""))
-            if item.get("name") == WEEKLY_NAME and m:
+            if name.startswith(WEEKLY_NAME) and m:
                 body = item["command"]["body"]
                 self.weekly[sid] = ({
                     "id": int(sid), "target": m[1], "days": [int(d) for d in m[2]],
                     "time": m[3], "on": body["on"], "bri": body.get("bri")},
                     item.get("localtime", ""))
 
+    def _delete_old_timers(self):
+        """Done before the clock is set, which could set them off."""
+        for sid in self.old_timers:
+            try:
+                self.bridge.call("DELETE", "/schedules/" + sid)
+            except AppError as e:
+                if e.code != "not_found":
+                    raise
+        self.old_timers = []
+
     def _targets(self, target):
         if not self.loaded or (target != ALL and target not in self.ids):
             self._lights()
-            self._read_timers()
             self.loaded = True
         if target == ALL and self.ids:
             return list(self.ids)
         if target not in self.ids:
             raise AppError("The Hue Bridge doesn't know that bulb.", 404, "not_found")
         return [target]
-
-    def _timer(self, lid):
-        now = time.time()
-        live = [t for t in self.timers.values() if t[0] == lid and t[1] > now]
-        return max(live, key=lambda t: t[1] - t[2]) if live else None      # the newest
-
-    @staticmethod
-    def _dimmed(timer):
-        _, end, secs, start = timer
-        return max(1, round(1 + (start - 1) * min(1, max(0, (end - time.time()) / secs))))
 
     def _fade(self, lid, state):
         """The running fade, dropped when finished or overridden elsewhere."""
@@ -209,54 +214,27 @@ class Hue:
             for lid in ids:
                 self._put(lid, on=True, bri=self._level(lid), **extra)
 
-    def _delete_timers(self, ids, keep=()):
-        old = [s for s, t in self.timers.items() if t[0] in ids and s not in keep]
-        for sid in old:
-            try:
-                self.bridge.call("DELETE", "/schedules/" + sid)
-            except AppError as e:
-                if e.code != "not_found":       # it already fired
-                    raise
-            del self.timers[sid]
-        if old or keep:
-            self.bridge.settle(keep, old)
-
-    def _drop_finished(self):
-        """Delete sleep schedules that ran, in case the bridge kept them."""
-        for sid in [s for s, t in self.timers.items() if t[1] < time.time() - 120]:
-            try:
-                self.bridge.call("DELETE", "/schedules/" + sid)
-            except AppError as e:
-                if e.code != "not_found":
-                    continue
-            del self.timers[sid]
-
     # -- commands
 
     def status(self):
         with self.lock:
             lights = self._lights()
-            self._read_timers()
+            self._read_weekly()
             self.loaded = True
-            timed = {t[0] for t in self.timers.values()}
             bulbs, levels = [], {}
             for lid in self.ids:
                 state = lights[lid]["state"]
                 fade = self._fade(lid, state)
-                timer = self._timer(lid) if state["on"] else None
-                if state["on"] and not fade and lid not in timed:
+                if state["on"] and not fade:
                     levels[lid] = min(254, max(1, state.get("bri", 254)))
                 bulbs.append({
                     "id": lid,
                     "name": lights[lid].get("name", "Bulb " + lid),
                     "on": state["on"] or bool(fade),    # still glowing in a fade-out
-                    "bri": self._dimmed(timer) if timer
-                    else levels.get(lid, self._level(lid)),
+                    "bri": levels.get(lid, self._level(lid)),
                     "reachable": state.get("reachable", True),
                     "fade": fade and {"direction": fade[0],
                                       "seconds_left": max(0, round(fade[1] - time.monotonic()))},
-                    "sleep": timer and {"minutes": timer[2] // 60, "at": timer[1],
-                                        "seconds_left": max(0, round(timer[1] - time.time()))},
                 })
             self._keep_levels(levels)
             return {"bulbs": bulbs,
@@ -267,7 +245,6 @@ class Hue:
     def power(self, target, on):
         with self.lock:
             ids = self._targets(target)
-            self._delete_timers(ids)
             if on:
                 self._put_levels(target, ids)
             else:
@@ -278,7 +255,6 @@ class Hue:
     def brightness(self, target, bri):
         with self.lock:
             ids = self._targets(target)
-            self._delete_timers(ids)
             self._put(target, on=True, bri=bri)
             for lid in ids:
                 self.fades.pop(lid, None)
@@ -289,9 +265,7 @@ class Hue:
             ids = self._targets(target)
             lights = self._lights()
             # Bulbs already part-way through a change carry on from where they are.
-            fresh = [lid for lid in ids if not self._fade(lid, lights[lid]["state"])
-                     and not (lights[lid]["state"]["on"] and self._timer(lid))]
-            self._delete_timers(ids)
+            fresh = [lid for lid in ids if not self._fade(lid, lights[lid]["state"])]
             if direction == "out":
                 self._put(target, on=False, transitiontime=FADE_SECONDS * 10)
             else:
@@ -307,73 +281,6 @@ class Hue:
         with self.lock:
             self._targets(target)
             self._put(target, alert="select")
-
-    def sleep(self, target, minutes):
-        """Dim over the period, then a schedule on the bridge switches the bulb off.
-
-        One schedule per bulb, even for ALL, so each can be cancelled by itself.
-        """
-        with self.lock:
-            ids = self._targets(target)
-            lights = self._lights()
-            self._read_timers()
-            self._drop_finished()
-            timed = {t[0] for t in self.timers.values()}
-            secs, starts = minutes * 60, {}
-            end = int(time.time()) + secs
-            for lid in ids:
-                state, timer = lights[lid]["state"], self._timer(lid)
-                fade = self._fade(lid, state)
-                if not state["on"] or not state.get("reachable", True) or (
-                        fade and fade[0] == "out"):
-                    continue
-                starts[lid] = self._dimmed(timer) if timer else state.get("bri", 254)
-                if lid not in timed:
-                    self._keep_levels({lid: starts[lid]})
-            if not starts:
-                raise AppError("Turn a bulb on before starting a sleep timer.", 409, "off")
-            self._config()
-            created, dimming = {}, set()
-            try:
-                # Every "off" is stored first, so no dim can be left without an end.
-                for lid, start in starts.items():
-                    reply = self.bridge.call("POST", "/schedules", {
-                        "name": SCHEDULE_NAME,
-                        "description": "light=%s end=%d secs=%d from=%d" % (lid, end, secs, start),
-                        "command": {
-                            "address": "/api/%s/lights/%s/state" % (self.bridge.username, lid),
-                            "method": "PUT", "body": {"on": False}},
-                        "localtime": "PT00:%02d:00" % minutes})
-                    sid = str(reply[0]["success"]["id"])
-                    created[sid] = lid
-                    self.timers[sid] = (lid, end, secs, start)
-                for lid in starts:
-                    self._put(lid, bri=1, transitiontime=secs * 10)
-                    dimming.add(lid)
-            except AppError:
-                for sid, lid in created.items():
-                    if lid not in dimming:
-                        try:
-                            self.bridge.call("DELETE", "/schedules/" + sid)
-                            del self.timers[sid]
-                        except AppError:
-                            pass
-                raise
-            for lid in starts:
-                self.fades.pop(lid, None)
-            self._delete_timers(list(starts), keep=created)
-
-    def cancel_sleep(self, target):
-        """Remove the timer and hold each bulb at the level it has dimmed to."""
-        with self.lock:
-            ids = self._targets(target)
-            lights = self._lights()
-            self._read_timers()
-            timers = {lid: self._timer(lid) for lid in ids}
-            self._delete_timers(ids)
-            for lid, timer in timers.items():
-                if timer and lights[lid]["state"]["on"]:
-                    self._put(lid, bri=self._dimmed(timer))
 
     # -- weekly schedules, which the bridge runs without this Mac
 
@@ -398,40 +305,82 @@ class Hue:
             log("time zone not set: %s" % e)
         return config
 
+    def _set_clock(self, config):
+        """Give the bridge the Mac's time if its own is wrong.
+
+        A first-generation bridge can no longer get the time from the internet. It
+        then sits in 1970, and its schedules never run.
+        """
+        def right(config):
+            utc, local = clock(config, "UTC"), clock(config, "localtime")
+            return (utc is not None and abs(utc - time.time()) < CLOCK_TOLERANCE * 60
+                    and (local is None or abs(local - utc) < 86400))
+
+        if right(config):
+            return config
+        log("the bridge's clock says %s, setting it" % config.get("UTC"))
+        try:
+            self.bridge.call("PUT", "/config", {
+                "UTC": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime())})
+            for _ in range(5):
+                config = self.bridge.call("GET", "/config")
+                if right(config):
+                    return config
+                time.sleep(2 * self.bridge.pause)
+        except AppError as e:
+            log("clock not set: %s" % e)
+        # A clock that is wrong but running will do: the stored times are moved to match.
+        time.sleep(4 * self.bridge.pause)
+        later = self.bridge.call("GET", "/config")
+        if clock(later, "UTC") is None or clock(later, "UTC") == clock(config, "UTC"):
+            raise AppError("The Hue Bridge's clock isn't running and the app couldn't set it, "
+                           "so the bridge can't run schedules.")
+        return later
+
     def _clock_shift(self):
         """How many minutes the bridge's clock is ahead of the Mac's.
 
-        An old bridge can lose the time or sit in the wrong time zone.
+        It should be none, but the bridge may be in the wrong time zone.
         """
-        config = self._config()
+        config = self._set_clock(self._config())
         for key in ("localtime", "UTC"):        # without a time zone it has only UTC
-            try:
-                clock = calendar.timegm(time.strptime(config.get(key), "%Y-%m-%dT%H:%M:%S"))
-            except (TypeError, ValueError):
-                continue
-            return round((clock - calendar.timegm(time.localtime())) / 60)
+            now = clock(config, key)
+            if now is not None:
+                return round((now - calendar.timegm(time.localtime())) / 60)
         raise AppError("The Hue Bridge didn't report its clock, so it can't run a schedule.")
 
     def add_weekly(self, target, days, at, on, bri):
         with self.lock:
             self._targets(target)
-            self._read_timers()
+            self._read_weekly()
             if len(self.weekly) >= MAX_WEEKLY:
                 raise AppError("Too many schedules. Delete one first.", 409, "full")
-            days = sorted(days)
+            self._delete_old_timers()
+            days, before = sorted(days), set(self.weekly)
+            shift = self._clock_shift()
             path = "/groups/0/action" if target == ALL else "/lights/%s/state" % target
             reply = self.bridge.call("POST", "/schedules", {
-                "name": WEEKLY_NAME,
+                # A bridge lost schedules that shared a name, so each has its own.
+                "name": "%s %s" % (WEEKLY_NAME, secrets.token_hex(4)),
                 "description": "target=%s days=%s at=%s" % (target, "".join(map(str, days)), at),
                 "command": {"address": "/api/%s%s" % (self.bridge.username, path),
                             "method": "PUT",
                             "body": {"on": True, "bri": bri} if on else {"on": False}},
-                "localtime": bridge_time(days, at, self._clock_shift())})
-            self.bridge.settle(present=[str(reply[0]["success"]["id"])])
+                "localtime": bridge_time(days, at, shift)})
+            sid = str(reply[0]["success"]["id"])
+            self.bridge.settle(present=[sid, *before])
+            self._read_weekly()
+            if sid not in self.weekly:
+                log("schedule %s was accepted but isn't listed with %s" % (sid, sorted(self.weekly)))
+                raise AppError("The Hue Bridge accepted that schedule but didn't keep it.")
+            if sid in before or before - set(self.weekly):
+                log("schedule %s replaced one of %s" % (sid, sorted(before)))
+                raise AppError("The Hue Bridge dropped an earlier schedule when it saved this one. "
+                               "Check the list.")
 
     def delete_weekly(self, wid):
         with self.lock:
-            self._read_timers()
+            self._read_weekly()
             if str(wid) not in self.weekly:     # never delete another app's schedule
                 raise AppError("That schedule no longer exists.", 404, "not_found")
             self.bridge.call("DELETE", "/schedules/%d" % wid)
@@ -440,8 +389,8 @@ class Hue:
     def sync_weekly(self):
         """Correct the stored times if the bridge's clock was changed or lost."""
         with self.lock:
-            self._read_timers()
-            self._drop_finished()
+            self._read_weekly()
+            self._delete_old_timers()
             if not self.weekly:
                 return
             shift = self._clock_shift()
