@@ -258,6 +258,15 @@ class AppTest(unittest.TestCase):
             self.post("/api/sleep", {"target": "all", "minutes": 10}, 502)
             self.assertEqual(len(self.bridge.schedules), left)
 
+    def test_missing_time_zone_is_set(self):
+        with mock.patch.object(server, "mac_timezone", return_value="America/New_York"):
+            for path, body in (("/api/sleep", {"target": "all", "minutes": 10}),
+                               ("/api/daily", {"target": "all", "on": "18:00", "off": "21:00",
+                                               "bri": 100})):
+                self.bridge.timezone = "none"
+                self.post(path, body)
+                self.assertEqual(self.bridge.timezone, "America/New_York")
+
     def test_failed_schedule_does_not_dim(self):
         self.bridge.fail = ("POST", "schedules")
         self.post("/api/sleep", {"target": "all", "minutes": 10}, 502)

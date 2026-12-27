@@ -218,6 +218,29 @@ class HueTest(Base):
         self.hue.sync_weekly()
         self.assertEqual(list(self.bridge.schedules), ["2"])
 
+    def test_missing_time_zone_is_set_once(self):
+        with mock.patch.object(hue, "mac_timezone", return_value="America/New_York"):
+            for path, body in (("sleep", {"target": "all", "minutes": 10}),
+                               ("weekly", self.WEEKLY)):
+                self.bridge.timezone = "none"
+                self.bridge.writes.clear()
+                self.post("hue/" + path, **body)
+                self.assertEqual(self.bridge.writes[0],
+                                 ("PUT", "config", {"timezone": "America/New_York"}))
+            self.bridge.writes.clear()
+            self.post("hue/weekly", **self.WEEKLY)
+            self.assertNotIn("config", [w[1] for w in self.bridge.writes])
+        self.bridge.timezone = "none"
+        with mock.patch.object(hue, "mac_timezone", return_value=None):
+            self.assertIn("timezone has not", self.post("hue/weekly", 502, **self.WEEKLY)["error"])
+
+    def test_mac_time_zone(self):
+        for path, zone in (("/var/db/timezone/zoneinfo/America/New_York", "America/New_York"),
+                           ("/private/var/db/timezone/tz/2026a.1.0/zoneinfo/Etc/GMT+7", "Etc/GMT+7"),
+                           ("/etc/localtime", None)):
+            with mock.patch.object(hue.os.path, "realpath", return_value=path):
+                self.assertEqual(hue.mac_timezone(), zone)
+
     def test_bridge_time(self):
         for days, at, shift, expected in (
                 ([0, 1, 2, 3, 4, 5, 6], "18:00", 0, "W127/T18:00:00"),

@@ -100,6 +100,12 @@ def load_config(path=CONFIG_PATH):
 
 # ---------------------------------------------------------------- bridge
 
+def mac_timezone():
+    """This computer's time zone, such as America/New_York, or None."""
+    m = re.search(r"zoneinfo/([A-Za-z0-9_+/-]+)$", os.path.realpath("/etc/localtime"))
+    return m and m[1]
+
+
 class Bridge:
     """Minimal v1 API client. Never puts the username in an error or a log."""
 
@@ -434,6 +440,7 @@ class Lamps:
             if not starts:
                 raise AppError("Turn a lamp on before starting the sleep timer.",
                                status=409, code="lamp_off")
+            self._config()
             created, dimming = [], []
             try:
                 # Store every "off" first, so a failure can't leave a fade without one.
@@ -510,13 +517,34 @@ class Lamps:
         m = re.search(r"T(\d\d:\d\d)", item.get("localtime", ""))
         return m and m[1]
 
+    def _config(self):
+        """The bridge's settings, after giving it a time zone if it has none.
+
+        Without one, a first-generation bridge refuses every schedule.
+        """
+        config = self.bridge.call("GET", "/config")
+        zone = mac_timezone()
+        if config.get("timezone") not in (None, "", "none") or not zone:
+            return config
+        log("the bridge has no time zone, setting it to %s" % zone)
+        try:
+            self.bridge.call("PUT", "/config", {"timezone": zone})
+            for _ in range(5):          # its local time can take a moment to appear
+                config = self.bridge.call("GET", "/config")
+                if re.match(r"\d{4}-", str(config.get("localtime"))):
+                    break
+                time.sleep(1)
+        except AppError as e:           # if it matters, storing the schedule fails too
+            log("time zone not set: %s" % e)
+        return config
+
     def _clock_shift(self):
         """How many minutes the bridge's clock is ahead of this computer's.
 
         An old bridge can lose the time or sit in the wrong time zone, and it runs
         schedules by its own clock, so stored times are moved by this much.
         """
-        config = self.bridge.call("GET", "/config")
+        config = self._config()
         for key in ("localtime", "UTC"):    # without a time zone it has only UTC
             try:
                 clock = calendar.timegm(time.strptime(config.get(key), "%Y-%m-%dT%H:%M:%S"))
