@@ -116,7 +116,8 @@ class FakePlug(Fake):
         self.on, self.udn, self.name, self.stuck, self.sets = False, udn, name, False, []
         # Rules kept on the plug. mode: "works", "never runs", "forgets" or "refuses"
         self.rules, self.version, self.mode, self.stores = rules_zip(), 7, "works", []
-        self.fired = set()
+        self.fired, self.runs, self.clock = set(), "Simple Switch", None
+        self.clock_values = ["UTC", "TimeZone", "dst", "DstSupported"]
 
     def query(self, sql):
         with tempfile.TemporaryDirectory() as folder:
@@ -129,14 +130,14 @@ class FakePlug(Fake):
                 db.close()
 
     def run_rules(self):
-        if self.mode != "works" or not self.rules:
+        if self.mode != "works" or not self.rules or not self.clock:
             return
         now = time.localtime()
         second = now.tm_hour * 3600 + now.tm_min * 60 + now.tm_sec
         for rule, start, action in self.query(
                 "SELECT d.RuleID, StartTime, StartAction FROM RULEDEVICES d JOIN RULES r ON "
-                "r.RuleID = d.RuleID WHERE State = '1' AND r.Type = 'Simple Switch' AND "
-                "DayID = %d" % ((now.tm_wday + 1) % 7 + 1)):
+                "r.RuleID = d.RuleID WHERE State = '1' AND r.Type = '%s' AND "
+                "DayID = %d" % (self.runs, (now.tm_wday + 1) % 7 + 1)):
             if 0 <= second - start < 5 and rule not in self.fired:
                 self.fired.add(rule)
                 self.on = action == 1
@@ -173,6 +174,11 @@ def rules_zip():
 
 class PlugHandler(Quiet):
     def do_GET(self):
+        if self.path == "/timesyncservice.xml":
+            return self.answer(("<action><name>GetTime</name></action><action><name>TimeSync</name>"
+                                "<argumentList>%s</argumentList></action>" % "".join(
+                                    "<argument><retval/><name>%s</name><direction>in</direction>"
+                                    "</argument>" % v for v in self.server.clock_values)).encode())
         if self.path == "/rules.db":
             return self.answer(self.server.rules or b"", 200 if self.server.rules else 404)
         if self.path != "/setup.xml":
@@ -187,6 +193,14 @@ class PlugHandler(Quiet):
         p, body = self.server, self.body().decode()
         if self.path == "/upnp/control/rules1":
             return self.rules(p, body)
+        if self.path == "/upnp/control/timesync1":
+            if "#GetTime" in self.headers.get("SOAPACTION", "") and not p.clock:
+                return self.answer(b"<s:Fault><errorCode>501</errorCode></s:Fault>")
+            if "#TimeSync" in self.headers.get("SOAPACTION", ""):
+                p.clock = re.search(r"<UTC>(\d+)</UTC><TimeZone>(-?\d\d\.\d\d)</TimeZone>"
+                                    r"<dst>([01])</dst><DstSupported>([01])</DstSupported>",
+                                    body).groups()
+            return self.answer(("<status>%s</status>" % " ".join(p.clock)).encode())
         p.run_rules()
         m = re.fullmatch(r'"urn:Belkin:service:basicevent:1#(Set|Get)BinaryState"',
                          self.headers.get("SOAPACTION", ""))

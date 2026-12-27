@@ -48,9 +48,9 @@ auto-off for anything that is unsafe when left on, such as a heater or an iron.
 
 ## Can the plug run a schedule by itself?
 
-`Test Wemo schedule.command` finds out. It first only looks, and asks before it stores
-one rule on the plug. It keeps a backup in `~/Wemo rule backup`, watches for about
-6 minutes, then puts the plug's own rules back. If it is cut off, run it again: it
+`Test Wemo schedule.command` finds out. It first only looks, and asks before it sets
+the plug's clock and stores a test rule on it. It keeps a backup in `~/Wemo rule backup`, watches for about
+8 minutes, then puts the plug's own rules back. If it is cut off, run it again: it
 puts them back first. The app itself never stores anything on the plug.
 
 ## Security

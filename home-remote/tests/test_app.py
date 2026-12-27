@@ -514,7 +514,7 @@ class RuleTest(unittest.TestCase):
 
     def run_test(self, **options):
         return rule_test.test(self.plug, *rule_test.look(self.plug), **{
-            "lead": 2, "early": 1, "late": 1, "poll": .05, "whole_minute": False, **options})
+            "lead": 2, "gap": 2, "early": 1, "late": 1, "poll": .05, "whole_minute": False, **options})
 
     def assert_put_back(self):
         self.assertEqual(self.fake.query("SELECT * FROM RULES"), self.before)
@@ -527,7 +527,7 @@ class RuleTest(unittest.TestCase):
             self.fake.on = on
             self.fake.fired.clear()
             self.fake.sets.clear()
-            self.assertTrue(self.run_test())
+            self.assertEqual(self.run_test(), "Simple Switch")
             self.assertEqual((self.fake.on, self.fake.sets), (on, [on]))
             self.assert_put_back()
         self.assertEqual(self.fake.stores, [8, 9, 10, 11])
@@ -538,7 +538,7 @@ class RuleTest(unittest.TestCase):
 
     def test_never_runs(self):
         self.fake.mode = "never runs"
-        self.assertFalse(self.run_test(lead=1, late=.2))
+        self.assertIsNone(self.run_test(lead=1, gap=0, late=.2))
         self.assert_put_back()
 
     def test_refused_or_forgotten(self):
@@ -559,7 +559,7 @@ class RuleTest(unittest.TestCase):
                 mock.patch.object(rule_test, "restore"):
             with self.assertRaises(KeyboardInterrupt):
                 self.run_test()
-        self.assertEqual(len(self.fake.query("SELECT * FROM RULES")), 2)
+        self.assertEqual(len(self.fake.query("SELECT * FROM RULES")), 3)
         rule_test.finish_earlier(self.plug)
         self.assert_put_back()
 
@@ -577,12 +577,31 @@ class RuleTest(unittest.TestCase):
     def test_switched_by_something_else(self):
         self.fake.mode = "never runs"
         self.assertRaisesRegex(rule_test.Stop, "too early", rule_test.watch, self.plug, True,
-                               time.time() + 60, 5, 1, .05)
+                               [time.time() + 60], 5, 1, .05)
 
     def test_unknown_files_are_left_alone(self):
         self.fake.rules = b"not a zip"
         self.assertRaises(rule_test.Stop, rule_test.look, self.plug)
         self.assertEqual(self.fake.stores, [])
+
+    def test_second_layout(self):
+        self.fake.runs = "Time Interval"
+        self.assertEqual(self.run_test(), "Time Interval")
+        self.assert_put_back()
+
+    def test_clock(self):
+        self.assertIn("501", self.plug.clock())
+        with mock.patch.object(rule_test.time, "timezone", 25200):
+            self.plug.set_clock()
+        self.assertAlmostEqual(int(self.fake.clock[0]), time.time(), delta=5)
+        self.assertEqual(self.fake.clock[1], "-07.00")
+        self.assertEqual([rule_test.zone(z) for z in (0, -19800, 12600, -36000)],
+                         ["00.00", "05.50", "-03.50", "10.00"])
+
+    def test_unknown_clock_command_changes_nothing(self):
+        self.fake.clock_values = ["UTC", "Other"]
+        self.assertRaisesRegex(rule_test.Stop, "other values", self.run_test)
+        self.assertEqual((self.fake.clock, self.fake.stores), (None, []))
 
     def test_plug_without_a_rules_file(self):
         self.fake.rules = None
