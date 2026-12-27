@@ -17,6 +17,7 @@ class FakeBridge(ThreadingHTTPServer):
             self.add_light()
         self.zone_offset = 0        # seconds from the real local time
         self.clock_error = 0
+        self.names_only = False     # very early firmware lists schedules like that
         self.timezone = "Europe/Paris"      # "none" is a bridge that was never told
         self.button_polls = 0
         self.unpaired = 0       # bulbs that the next search will find
@@ -96,6 +97,9 @@ class FakeHandler(BaseHTTPRequestHandler):
         if (self.command, path) == ("PUT", "config"):
             b.timezone = body["timezone"]
             return self.reply([{"success": {"/config/timezone": b.timezone}}])
+        if self.command == "GET" and b.names_only and parts[0] == "schedules":
+            return self.reply(b.schedules[parts[1]] if parts[1:] else {
+                k: {"name": v["name"]} for k, v in b.schedules.items()})
         if (self.command, path) == ("GET", "schedules"):
             return self.reply(b.schedules)
         if (self.command, path) == ("POST", "schedules"):

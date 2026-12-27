@@ -1,4 +1,5 @@
 """Pieces shared by the Hue and Wemo sides."""
+import errno
 import json
 import os
 import sys
@@ -17,6 +18,18 @@ class AppError(Exception):
         super().__init__(message)
         self.status = status
         self.code = code
+
+
+def unreachable(error, message):
+    """The error to show for a device that didn't answer.
+
+    macOS says "no route to host" when it keeps an app off the local network.
+    """
+    if sys.platform == "darwin" and getattr(error, "errno", None) == errno.EHOSTUNREACH:
+        message = ("The Mac may be blocking this app from your network. On the Mac, open System "
+                   "Settings > Privacy & Security > Local Network, turn on Python, and restart "
+                   "the Mac. If it's already on, check that the device has power.")
+    return AppError(message, code="unreachable")
 
 
 class Store:

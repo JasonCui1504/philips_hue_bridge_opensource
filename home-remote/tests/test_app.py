@@ -1,4 +1,5 @@
 import datetime
+import errno
 import http.client
 import ipaddress
 import json
@@ -233,6 +234,26 @@ class HueTest(Base):
         self.bridge.timezone = "none"
         with mock.patch.object(hue, "mac_timezone", return_value=None):
             self.assertIn("timezone has not", self.post("hue/weekly", 502, **self.WEEKLY)["error"])
+
+    def test_early_firmware_lists_schedule_names_only(self):
+        self.bridge.names_only = True
+        self.bridge.schedules["99"] = {"name": "Wake up"}
+        self.post("hue/sleep", target="1", minutes=10)
+        state = self.post("hue/weekly", **self.WEEKLY)
+        self.assertEqual((len(state["weekly"]), state["bulbs"][0]["sleep"]["minutes"]), (1, 10))
+        self.post("hue/weekly/delete", id=state["weekly"][0]["id"])
+        self.post("hue/sleep/cancel", target="1")
+        self.assertEqual(list(self.bridge.schedules), ["99"])
+
+    def test_blocked_by_macos(self):
+        blocked = OSError(errno.EHOSTUNREACH, "No route to host")
+        for platform, text in (("darwin", "Local Network"), ("linux", "Can't reach")):
+            with mock.patch.object(common.sys, "platform", platform):
+                with mock.patch("http.client.HTTPConnection.request", side_effect=blocked):
+                    self.assertRaisesRegex(common.AppError, text, self.hue.status)
+                    self.wemo.saved["location"] = {"ip": "127.0.0.1", "port": 1, "udn": "x"}
+                    with mock.patch.object(self.wemo.plug, "_start_scan"):
+                        self.assertRaisesRegex(common.AppError, text, self.wemo.plug.get)
 
     def test_mac_time_zone(self):
         for path, zone in (("/var/db/timezone/zoneinfo/America/New_York", "America/New_York"),
