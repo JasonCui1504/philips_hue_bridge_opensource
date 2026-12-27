@@ -248,7 +248,7 @@ class Card {
     }
     const bri = Number(slider.value);
     setText(this.q(".level"), percent(bri));
-    this.q(".level").classList.toggle("covered", bri > 205);
+    this.q(".level").classList.toggle("covered", bri > 127);
     this.el.classList.toggle("dark", !lit.length && !this.adjusting);
 
     this.q(".power").setAttribute("aria-pressed", String(lit.length > 0));
@@ -328,7 +328,7 @@ function renderDaily() {
   }
   const bri = Number($("daily-bri").value);
   setText($("daily-level"), percent(bri));
-  $("daily-level").classList.toggle("covered", bri > 205);
+  $("daily-level").classList.toggle("covered", bri > 127);
 
   const running = Boolean(daily && daily.enabled);
   setText($("daily-status"), (running ?

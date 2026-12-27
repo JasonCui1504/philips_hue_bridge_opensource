@@ -83,13 +83,13 @@ button:focus-visible, input:focus-visible { outline: 3px solid var(--text); outl
 .level {
   position: absolute;
   top: 0;
-  right: 36px;
+  right: 16px;
   line-height: 56px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   pointer-events: none;
 }
-.level.covered { color: var(--ink); }
+.level.covered { right: auto; left: 16px; color: var(--ink); }  /* the half without the handle */
 .bri {
   --fill: var(--lamp);
   -webkit-appearance: none;
