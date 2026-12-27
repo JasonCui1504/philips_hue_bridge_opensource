@@ -44,6 +44,7 @@ class FakeBridge(Fake):
         super().__init__(("127.0.0.1", port), BridgeHandler)
         self.lights, self.schedules, self.writes = {}, {}, []
         self.next_id, self.unpaired, self.fail, self.clock_error = 1, 0, None, 0
+        self.presses = 1        # requests for a username before the button is pressed
         for _ in range(bulbs):
             self.add()
 
@@ -63,6 +64,10 @@ class BridgeHandler(Quiet):
     def handle_any(self):
         b, raw = self.server, self.body()
         body = json.loads(raw) if raw else None
+        if (self.command, self.path) == ("POST", "/api"):
+            b.presses -= 1
+            return self.error(101, "link button not pressed") if b.presses >= 0 else self.ok(
+                {"username": USER})
         _, _, user, path = self.path.split("/", 3)
         if user != USER:
             return self.error(1, "unauthorized user")

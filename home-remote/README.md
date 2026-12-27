@@ -7,13 +7,17 @@ the Python 3 standard library and plain HTML, CSS and JavaScript, with no cloud.
 
 ## Install (macOS)
 
+[INSTALL.txt](INSTALL.txt) has every step, for the Mac and the iPhone.
+
 Double-click `Install.command`, or run `./install.sh`. The first time, macOS blocks
 it: open System Settings > Privacy & Security and click Open Anyway.
 
-The installer finds a suitable `python3` and uses its full path, asks for the device
-addresses and the Hue username, starts the server at login, and offers to test the
+The installer finds a suitable `python3` and uses its full path, looks for
+the bridge and the plug, creates a Hue username when you press the bridge's button, starts the server at login, and offers to test the
 real devices. It ends with the address to open on the iPhone. Run it again after an
 update; your settings and schedules are kept. `./install.sh --uninstall` removes it.
+
+Install it on one Mac per home: two would overwrite each other's Wemo schedules.
 
 `config.json` holds the addresses and username, and `state.json` the schedules. Git
 ignores both.

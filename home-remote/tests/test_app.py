@@ -15,6 +15,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.dirname(HERE)]
 
 import common  # noqa: E402
+import configure  # noqa: E402
 import hue  # noqa: E402
 import server  # noqa: E402
 import wemo  # noqa: E402
@@ -563,6 +564,34 @@ class WebTest(Base):
             f.write("{")
         self.assertEqual(common.Store(self.path).data, {})
         self.assertTrue(os.path.exists(self.path + ".unreadable"))
+
+
+class ConfigureTest(Base):
+    def test_finds_and_connects(self):
+        port = self.bridge.server_port
+        path = os.path.join(os.path.dirname(self.path), "config.json")
+        real_ask, real_find = configure.ask_username, configure.find_plugs
+        with mock.patch.object(configure, "find_bridges", return_value=["127.0.0.1"]), \
+                mock.patch.object(configure, "ask_username", lambda ip: real_ask(ip, port)), \
+                mock.patch.object(configure, "find_plugs", lambda hosts: real_find(
+                    ["127.0.0.1"], [1, self.plug.server_port])), \
+                mock.patch.object(configure, "CONFIG_PATH", path), \
+                mock.patch.object(configure.time, "sleep"), mock.patch("builtins.print"), \
+                mock.patch("builtins.input", side_effect=["", "wrong-user", "", ""]):
+            self.assertEqual(configure.main(), 0)
+        config = server.load_config(path)
+        self.assertEqual((config["bridge_ip"], config["username"], config["plug_ip"]),
+                         ("127.0.0.1", USER, "127.0.0.1"))
+        self.assertEqual((self.plug.sets, self.plug.stores, self.bridge.writes), ([], [], []))
+
+    def test_address(self):
+        with mock.patch("builtins.print"), mock.patch(
+                "builtins.input", side_effect=["", "nope", "8.8.8.8", " 192.168.0.5 "]):
+            self.assertEqual(configure.ask_address("Wemo", ["10.0.0.2", "10.0.0.3"]), "192.168.0.5")
+
+    def test_button_not_pressed(self):
+        self.bridge.presses = 99
+        self.assertIsNone(configure.create_username("127.0.0.1", self.bridge.server_port, .1))
 
 
 if __name__ == "__main__":

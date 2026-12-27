@@ -58,24 +58,15 @@ fi
 echo "Using $PYTHON ($("$PYTHON" -V 2>&1))"
 
 umask 077
+export PYTHONDONTWRITEBYTECODE=1
 if [ ! -f config.json ]; then
   if [ -f "$APP/config.json" ]; then
     cp "$APP/config.json" config.json
   else
-    read -r -p "Hue Bridge IP address: " BRIDGE_IP
-    read -r -p "Hue API username: " HUE_USERNAME
-    read -r -p "Wemo IP address: " WEMO_IP
-    "$PYTHON" - "$BRIDGE_IP" "$HUE_USERNAME" "$WEMO_IP" <<'PY'
-import json, sys
-bridge, username, plug = (value.strip() for value in sys.argv[1:])
-with open("config.json", "w") as f:
-    json.dump({"hue": {"bridge_ip": bridge, "username": username},
-               "wemo": {"ip": plug}, "port": 8190}, f, indent=2)
-PY
+    "$PYTHON" configure.py
   fi
 fi
 chmod 600 config.json
-export PYTHONDONTWRITEBYTECODE=1
 PORT="$("$PYTHON" -c '
 import sys, server
 try:
