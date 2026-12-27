@@ -235,6 +235,19 @@ class HueTest(Base):
         with mock.patch.object(hue, "mac_timezone", return_value=None):
             self.assertIn("timezone has not", self.post("hue/weekly", 502, **self.WEEKLY)["error"])
 
+    def test_bridge_whose_schedule_list_lags(self):
+        self.bridge.lag, self.hue.bridge.pause = 3, .01
+        for minutes in (10, 20, 30, 10):
+            state = self.post("hue/sleep", target="all", minutes=minutes)
+            self.assertEqual([b["sleep"]["minutes"] for b in state["bulbs"]], [minutes] * 2)
+        state = self.post("hue/sleep/cancel", target="all")
+        self.assertEqual([b["sleep"] for b in state["bulbs"]], [None, None])
+        self.post("hue/weekly", **self.WEEKLY)
+        self.assertEqual(self.post("hue/weekly/delete", id=self.bridge.next_id - 1)["weekly"], [])
+        self.bridge.lag = 99
+        self.post("hue/sleep", target="1", minutes=10)
+        self.assertIn("didn't delete", self.post("hue/sleep", 502, target="1", minutes=20)["error"])
+
     def test_early_firmware_lists_schedule_names_only(self):
         self.bridge.names_only = True
         self.bridge.schedules["99"] = {"name": "Wake up"}

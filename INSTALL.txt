@@ -1,4 +1,6 @@
-LAMP REMOTE: HOW TO INSTALL
+LAMP REMOTE (HUE ONLY): HOW TO INSTALL
+
+Do you also have a Wemo plug? Follow INSTALL.txt in the home-remote folder instead.
 
 You need a Mac, a Philips Hue Bridge, and an iPhone on the same Wi-Fi.
 
@@ -14,7 +16,7 @@ You need a Mac, a Philips Hue Bridge, and an iPhone on the same Wi-Fi.
 3. If macOS offers to install the "command line developer tools", accept, wait
    for it to finish, then open Install.command again.
 
-4. Answer the questions in the window:
+4. Type 2 for "Hue only". Then answer the questions in the window:
      - Bridge IP address: press Return if the installer found it.
      - Bridge API username: paste one if you have it. If not, press Return, then
        press the button on the bridge.

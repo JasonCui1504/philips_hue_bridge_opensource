@@ -43,6 +43,8 @@ def mac_timezone():
 class Bridge:
     """Sends one request. Never puts the username in an error or a log."""
 
+    pause = 0.5         # seconds between looks at the schedule list
+
     def __init__(self, ip, username, port=80, timeout=4):
         self.ip, self.username, self.port, self.timeout = ip, username, port, timeout
 
@@ -73,6 +75,29 @@ class Bridge:
                 e.get("description", "") for e in errors),
                 code="not_found" if kind == 3 else "device_error")
         return reply
+
+    def settle(self, present=(), absent=()):
+        """Wait until the bridge's list shows schedules just stored or deleted.
+
+        An old bridge can lag. A sleep timer that outlives its deletion would switch
+        the lamps off early, so deleting is repeated and must succeed.
+        """
+        for attempt in range(10):
+            listed = self.call("GET", "/schedules")
+            extra = [sid for sid in absent if sid in listed]
+            if not extra and all(sid in listed for sid in present):
+                return
+            if attempt == 0:
+                log("the bridge's schedule list is behind, waiting")
+            time.sleep(self.pause)
+            for sid in extra if attempt % 3 == 2 else ():
+                try:
+                    self.call("DELETE", "/schedules/" + sid)
+                except AppError as e:
+                    if e.code != "not_found":
+                        raise
+        if extra:
+            raise AppError("The Hue Bridge didn't delete an old schedule. Try again.")
 
 
 class Hue:
@@ -144,7 +169,8 @@ class Hue:
 
     def _timer(self, lid):
         now = time.time()
-        return next((t for t in self.timers.values() if t[0] == lid and t[1] > now), None)
+        live = [t for t in self.timers.values() if t[0] == lid and t[1] > now]
+        return max(live, key=lambda t: t[1] - t[2]) if live else None      # the newest
 
     @staticmethod
     def _dimmed(timer):
@@ -184,13 +210,16 @@ class Hue:
                 self._put(lid, on=True, bri=self._level(lid), **extra)
 
     def _delete_timers(self, ids, keep=()):
-        for sid in [s for s, t in self.timers.items() if t[0] in ids and s not in keep]:
+        old = [s for s, t in self.timers.items() if t[0] in ids and s not in keep]
+        for sid in old:
             try:
                 self.bridge.call("DELETE", "/schedules/" + sid)
             except AppError as e:
                 if e.code != "not_found":       # it already fired
                     raise
             del self.timers[sid]
+        if old or keep:
+            self.bridge.settle(keep, old)
 
     def _drop_finished(self):
         """Delete sleep schedules that ran, in case the bridge kept them."""
@@ -391,13 +420,14 @@ class Hue:
                 raise AppError("Too many schedules. Delete one first.", 409, "full")
             days = sorted(days)
             path = "/groups/0/action" if target == ALL else "/lights/%s/state" % target
-            self.bridge.call("POST", "/schedules", {
+            reply = self.bridge.call("POST", "/schedules", {
                 "name": WEEKLY_NAME,
                 "description": "target=%s days=%s at=%s" % (target, "".join(map(str, days)), at),
                 "command": {"address": "/api/%s%s" % (self.bridge.username, path),
                             "method": "PUT",
                             "body": {"on": True, "bri": bri} if on else {"on": False}},
                 "localtime": bridge_time(days, at, self._clock_shift())})
+            self.bridge.settle(present=[str(reply[0]["success"]["id"])])
 
     def delete_weekly(self, wid):
         with self.lock:
@@ -405,6 +435,7 @@ class Hue:
             if str(wid) not in self.weekly:     # never delete another app's schedule
                 raise AppError("That schedule no longer exists.", 404, "not_found")
             self.bridge.call("DELETE", "/schedules/%d" % wid)
+            self.bridge.settle(absent=[str(wid)])
 
     def sync_weekly(self):
         """Correct the stored times if the bridge's clock was changed or lost."""

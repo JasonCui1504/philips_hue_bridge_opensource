@@ -17,6 +17,8 @@ class FakeBridge(ThreadingHTTPServer):
             self.add_light()
         self.zone_offset = 0        # seconds from the real local time
         self.clock_error = 0
+        self.ghosts = {}            # deleted schedules, still listed this many more times
+        self.lag = 0
         self.names_only = False     # very early firmware lists schedules like that
         self.timezone = "Europe/Paris"      # "none" is a bridge that was never told
         self.button_polls = 0
@@ -97,6 +99,14 @@ class FakeHandler(BaseHTTPRequestHandler):
         if (self.command, path) == ("PUT", "config"):
             b.timezone = body["timezone"]
             return self.reply([{"success": {"/config/timezone": b.timezone}}])
+        if (self.command, path) == ("GET", "schedules"):
+            listed = dict(b.schedules)
+            for sid, ghost in b.ghosts.items():
+                if ghost[1] > 0:
+                    ghost[1] -= 1
+                    listed[sid] = ghost[0]
+            if any(g[1] >= 0 and k in listed for k, g in b.ghosts.items()) and not b.names_only:
+                return self.reply(dict(sorted(listed.items())))
         if self.command == "GET" and b.names_only and parts[0] == "schedules":
             return self.reply(b.schedules[parts[1]] if parts[1:] else {
                 k: {"name": v["name"]} for k, v in b.schedules.items()})
@@ -115,8 +125,10 @@ class FakeHandler(BaseHTTPRequestHandler):
             b.schedules[sid] = dict(body, status="enabled")
             return self.reply([{"success": {"id": sid}}])
         if self.command == "DELETE" and path.startswith("schedules/"):
-            if b.schedules.pop(path.split("/")[1], None) is None:
+            sid = path.split("/")[1]
+            if sid not in b.schedules:
                 return self.error(3, "resource not available")
+            b.ghosts[sid] = [b.schedules.pop(sid), b.lag]
             return self.reply([{"success": "deleted"}])
         self.error(3, "resource not available")
 

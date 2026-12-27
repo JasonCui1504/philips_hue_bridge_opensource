@@ -43,10 +43,29 @@ def main():
             raise RuntimeError(data["error"])
         return data
 
-    def check(label, ok):
+    failures = []
+
+    def check(label, ok):       # goes on after a failure, so one run shows them all
         print("ok   " if ok else "FAIL ", label, flush=True)
         if not ok:
-            raise RuntimeError("the device didn't report the expected state")
+            failures.append(label)
+
+    def attempt_part(part):
+        try:
+            part()
+        except (RuntimeError, TypeError, KeyError, StopIteration) as e:
+            check("%s: %s" % (part.__name__.replace("_", " "), e or "no answer"), False)
+
+    def weekly_schedule(tab, place, before, **body):
+        """Store a schedule that is days away, then delete it."""
+        old = {w["id"] for w in before["weekly"]}
+        day = (time.localtime().tm_wday + 3) % 7
+        after = call(tab + "/weekly", days=[day], time="12:00", **body)["weekly"]
+        added = [w["id"] for w in after if w["id"] not in old]
+        check("weekly schedule stored on the " + place, len(added) == 1)
+        for wid in added:
+            after = call(tab + "/weekly/delete", id=wid)["weekly"]
+        check("weekly schedule removed", {w["id"] for w in after} == old)
 
     def test_hue():
         try:
@@ -56,7 +75,6 @@ def main():
                 info.get(k, "?") for k in ("swversion", "apiversion", "localtime")))
         except AppError as e:
             print("      Bridge details unknown: %s" % e)
-        problems = []
         bulbs = call("hue/state")["bulbs"]
         for b in bulbs:
             print("      ID %s  %s  (%s%s)" % (b["id"], b["name"], "on" if b["on"] else "off",
@@ -70,13 +88,20 @@ def main():
         try:
             for target, ids, label in groups:
                 def step(name, path, expected, **body):
-                    before = call("hue/state")["bulbs"]
-                    after = call("hue/" + path, target=target, **body)["bulbs"]
-                    check("%s: %s" % (label, name),
-                          all(expected(b) for b in after if b["id"] in ids))
+                    name = "%s: %s" % (label, name)
+                    try:
+                        before = call("hue/state")["bulbs"]
+                        after = call("hue/" + path, target=target, **body)["bulbs"]
+                    except RuntimeError as e:
+                        print("      Error: %s" % e)
+                        return check(name, False)
+                    passed = all(expected(b) for b in after if b["id"] in ids)
+                    if not passed:
+                        print("      Reported: %s" % json.dumps(after))
+                    check(name, passed)
                     if [b for b in before if b["id"] not in ids] != [
                             b for b in after if b["id"] not in ids]:
-                        raise RuntimeError("another bulb changed too")
+                        check(name + ", leaving the other bulb alone", False)
                 step("on", "power", lambda b: b["on"], on=True)
                 for bri in (1, 254):
                     time.sleep(1)
@@ -84,20 +109,17 @@ def main():
                 time.sleep(1)
                 step("blink", "blink", lambda b: True)
                 time.sleep(1.5)
-                step("fade out starts", "fade", lambda b: b["fade"]["direction"] == "out",
+                step("fade out starts", "fade", lambda b: b["fade"] and b["fade"]["direction"] == "out",
                      direction="out")
                 time.sleep(3)
-                step("fade in starts", "fade", lambda b: b["fade"]["direction"] == "in",
+                step("fade in starts", "fade", lambda b: b["fade"] and b["fade"]["direction"] == "in",
                      direction="in")
                 time.sleep(1)
-                try:            # after a problem here, the rest is still worth testing
-                    for minutes in (10, 20, 30):
-                        step("%d min sleep timer" % minutes, "sleep",
-                             lambda b: b["sleep"]["minutes"] == minutes, minutes=minutes)
-                    step("sleep timer cancelled", "sleep/cancel", lambda b: not b["sleep"])
-                except RuntimeError as e:
-                    print("FAIL  %s: sleep timer: %s" % (label, e))
-                    problems.append("sleep timers")
+                for minutes in (10, 20, 30):
+                    step("%d min sleep timer" % minutes, "sleep",
+                         lambda b: b["sleep"] and b["sleep"]["minutes"] == minutes,
+                         minutes=minutes)
+                step("sleep timer cancelled", "sleep/cancel", lambda b: not b["sleep"])
                 step("off", "power", lambda b: not b["on"], on=False)
                 time.sleep(1)
         finally:
@@ -106,15 +128,9 @@ def main():
                 if not b["on"]:
                     call("hue/power", target=b["id"], on=False)
             print("      Bulbs put back as they were.")
-        old = {w["id"] for w in call("hue/state")["weekly"]}
-        day = (time.localtime().tm_wday + 3) % 7        # days away, and deleted at once
-        added = [w for w in call("hue/weekly", target="all", days=[day], time="12:00", on=False,
-                                 bri=1)["weekly"] if w["id"] not in old]
-        check("weekly schedule stored on the bridge", len(added) == 1)
-        after = call("hue/weekly/delete", id=added[0]["id"])["weekly"]
-        check("weekly schedule removed", {w["id"] for w in after} == old)
-        if problems:
-            raise RuntimeError("sleep timers don't work on this bridge")
+        def hue_schedule():
+            weekly_schedule("hue", "bridge", call("hue/state"), target="all", on=False, bri=1)
+        attempt_part(hue_schedule)
         if len(bulbs) < 2:
             print("NOTE  Only one bulb is paired. Open the Hue tab and use \"Search for bulb\".")
         if len(usable) < len(bulbs):
@@ -129,27 +145,30 @@ def main():
         else:
             raise RuntimeError(before["error"] or "the plug didn't answer")
         print("      %s  (%s)" % (before["name"], "on" if before["on"] else "off"))
-        try:
+        def plug_switch():
             for on in (not before["on"], before["on"]):
                 check("turned %s" % ("on" if on else "off"), call("wemo/power", on=on)["on"] == on)
                 time.sleep(2)
                 check("  and reports it", call("wemo/state")["on"] == on)
+
+        def plug_timer():
+            old = {u["id"] for u in before["upcoming"] if u["kind"] == "timer"}
+            timer = next(u for u in call("wemo/timer", minutes=60, on=before["on"])["upcoming"]
+                         if u["kind"] == "timer" and u["id"] not in old)
+            after = call("wemo/cancel", kind="timer", id=timer["id"])["upcoming"]
+            check("countdown timer added and cancelled",
+                  {u["id"] for u in after if u["kind"] == "timer"} == old)
+
+        def plug_schedule():
+            weekly_schedule("wemo", "plug", before, on=before["on"])
+
+        try:
+            attempt_part(plug_switch)
         finally:
             call("wemo/power", on=before["on"])
             print("      Plug put back as it was.")
-        old = {u["id"] for u in before["upcoming"] if u["kind"] == "timer"}
-        timer = next(u for u in call("wemo/timer", minutes=60, on=before["on"])["upcoming"]
-                     if u["kind"] == "timer" and u["id"] not in old)
-        after = call("wemo/cancel", kind="timer", id=timer["id"])["upcoming"]
-        check("countdown timer added and cancelled",
-              {u["id"] for u in after if u["kind"] == "timer"} == old)
-        old = {w["id"] for w in before["weekly"]}
-        day = (time.localtime().tm_wday + 3) % 7        # days away, and deleted at once
-        added = [w for w in call("wemo/weekly", days=[day], time="12:00", on=before["on"])["weekly"]
-                 if w["id"] not in old]
-        check("weekly schedule stored on the plug", len(added) == 1)
-        after = call("wemo/weekly/delete", id=added[0]["id"])["weekly"]
-        check("weekly schedule removed", {w["id"] for w in after} == old)
+        attempt_part(plug_timer)
+        attempt_part(plug_schedule)
 
     failed = False
     for name, test in (("Hue", test_hue), ("Wemo", test_wemo)):
@@ -167,6 +186,7 @@ def main():
                 print("FAIL ", e)
                 failed = True
             break
+    failed = failed or bool(failures)
     print("\nReal-device test", "FAILED" if failed else "passed")
     return 1 if failed else 0
 

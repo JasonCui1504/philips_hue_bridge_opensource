@@ -44,6 +44,8 @@ class FakeBridge(Fake):
         super().__init__(("127.0.0.1", port), BridgeHandler)
         self.lights, self.schedules, self.writes = {}, {}, []
         self.next_id, self.unpaired, self.fail, self.clock_error = 1, 0, None, 0
+        self.ghosts = {}            # deleted schedules, still listed this many more times
+        self.lag = 0
         self.names_only = False     # very early firmware lists schedules like that
         self.timezone = "Europe/Paris"      # "none" is a bridge that was never told
         self.presses = 1        # requests for a username before the button is pressed
@@ -78,6 +80,14 @@ class BridgeHandler(Quiet):
         if b.fail and b.fail == (self.command, path.split("/")[0]):
             return self.error(901, "internal error")
         parts = path.split("/")
+        if (self.command, path) == ("GET", "schedules"):
+            listed = dict(b.schedules)
+            for sid, ghost in b.ghosts.items():
+                if ghost[1] > 0:
+                    ghost[1] -= 1
+                    listed[sid] = ghost[0]
+            if any(g[1] >= 0 and k in listed for k, g in b.ghosts.items()) and not b.names_only:
+                return self.answer(json.dumps(dict(sorted(listed.items()))).encode())
         if self.command == "GET" and b.names_only and parts[0] == "schedules":
             return self.answer(json.dumps(b.schedules[parts[1]] if parts[1:] else {
                 k: {"name": v["name"]} for k, v in b.schedules.items()}).encode())
@@ -111,7 +121,10 @@ class BridgeHandler(Quiet):
             b.schedules[sid] = body
             return self.ok({"id": sid})
         if self.command == "DELETE" and parts[0] == "schedules":
-            return self.ok() if b.schedules.pop(parts[1], None) else self.error(3, "not available")
+            if parts[1] not in b.schedules:
+                return self.error(3, "not available")
+            b.ghosts[parts[1]] = [b.schedules.pop(parts[1]), b.lag]
+            return self.ok()
         if self.command == "PUT" and path == "groups/0/action":
             chosen = list(b.lights.values())
         elif self.command == "PUT" and parts[0] == "lights" and parts[1] in b.lights:

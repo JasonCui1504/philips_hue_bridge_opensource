@@ -13,8 +13,8 @@ BEFORE YOU START
 PART 1: THE MAC
   1. On the GitHub page, click the green Code button, then Download ZIP.
   2. Open Downloads and double-click the zip if it isn't a folder yet. Open the
-     folder, then the "home-remote" folder inside it.
-  3. Double-click Install.command. The first time, macOS blocks it. Click Done, then
+     folder.
+  3. Double-click Install.command, and type 1 for "Hue and Wemo". The first time, macOS blocks it. Click Done, then
      open System Settings > Privacy & Security, scroll down, click Open Anyway, and
      enter your Mac password.
   4. If the Mac offers to install "command line developer tools", click Install, wait

@@ -8,8 +8,8 @@ nothing to `pip install`.
 | A round Hue Bridge **and** an old Wemo Mini plug | **Home remote**, in [`home-remote`](home-remote) | [Setup](home-remote/INSTALL.txt) |
 | Only a round Hue Bridge | **Lamp remote**, in this folder | [Setup](INSTALL.txt) |
 
-To download, click **Code > Download ZIP** above. Then open the folder for your app
-and double-click its `Install.command`.
+To download, click **Code > Download ZIP** above. Then open the folder
+and double-click `Install.command`. It asks which app you want.
 
 # Lamp remote: only Hue
 
