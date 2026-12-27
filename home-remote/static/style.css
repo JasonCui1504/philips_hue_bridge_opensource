@@ -1,0 +1,187 @@
+:root { color-scheme: dark; --bg: #121212; --text: #f3f1ee; --muted: #aaa6a0; }
+
+/* Each tab's colours. Everything below uses only these names. */
+.hue {
+  --accent: #ffbf66;      /* lit controls, slider, headings, active tab */
+  --ink: #2b1a05;         /* text on the accent */
+  --card: #1f1a15;
+  --key: #3a2d1d;         /* buttons at rest */
+  --key-down: #503e28;
+  --key-text: #ffdcaa;
+  --field: #2b241c;       /* inputs and empty slider */
+  --rest: #6e5a3e;        /* slider of a bulb that is off */
+}
+.wemo {
+  --accent: #35d0bf;
+  --ink: #03231f;
+  --card: #131d1c;
+  --key: #17393a;
+  --key-down: #215050;
+  --key-text: #a5eee5;
+  --field: #1b2a29;
+  --rest: #3d6460;
+}
+
+* { box-sizing: border-box; margin: 0; -webkit-tap-highlight-color: transparent; }
+[hidden] { display: none !important; }
+html { scroll-padding: 80px 0 100px; background: var(--bg); -webkit-text-size-adjust: 100%; }
+body {
+  color: var(--text);
+  font: 17px/1.35 -apple-system, system-ui, sans-serif;
+  -webkit-user-select: none;
+  user-select: none;
+}
+main {
+  max-width: 480px;
+  margin: 0 auto;
+  padding: calc(env(safe-area-inset-top) + 14px) 12px calc(env(safe-area-inset-bottom) + 92px);
+}
+h1 { margin: 0 4px 12px; color: var(--accent); font-size: 32px; line-height: 1.15; }
+h2 { color: var(--accent); font-size: 20px; line-height: 1.25; }
+.muted { color: var(--muted); font-variant-numeric: tabular-nums; }
+.small { font-size: 15px; }
+.error {
+  position: sticky;
+  z-index: 1;
+  top: calc(env(safe-area-inset-top) + 8px);
+  margin-bottom: 12px;
+  padding: 12px 16px;
+  border-radius: 14px;
+  background: #6a211c;
+  color: #ffe6e2;
+}
+
+.card { display: grid; gap: 10px; margin-bottom: 12px; padding: 14px; border-radius: 22px; background: var(--card); }
+.card header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.card header div { min-width: 0; }
+.name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 8px; }
+
+button {
+  min-height: 54px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 16px;
+  background: var(--key);
+  color: var(--key-text);
+  font: inherit;
+  font-weight: 600;
+  touch-action: manipulation;
+}
+button:active { background: var(--key-down); }
+button:disabled { opacity: .4; }
+button[aria-pressed="true"], .on.lit { background: var(--accent); color: var(--ink); }
+button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px solid var(--text); outline-offset: 2px; }
+svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+label { color: var(--muted); font-size: 16px; }
+input:not([type="range"]), select {
+  -webkit-appearance: none;
+  appearance: none;
+  display: block;
+  width: 100%;
+  min-width: 0;
+  height: 54px;
+  margin-top: 6px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 16px;
+  background: var(--field);
+  color: var(--text);
+  font: inherit;
+  font-size: 19px;
+  -webkit-user-select: text;
+  user-select: text;
+}
+/* Safari shows the current time in an empty time field, as if it were chosen. */
+input[type="time"] { display: flex !important; align-items: center; line-height: 54px; }
+input::-webkit-date-and-time-value { margin: 0; text-align: left; }
+.time { position: relative; display: block; }
+.time.empty:not(:focus-within) input { color: transparent; }
+.time.empty:not(:focus-within) input::-webkit-datetime-edit,
+.time.empty:not(:focus-within) input::-webkit-date-and-time-value { opacity: 0; }
+.time.empty:not(:focus-within)::after {
+  content: "Choose";
+  position: absolute;
+  inset: 0 auto 0 14px;
+  color: var(--muted);
+  font-size: 19px;
+  line-height: 54px;
+  pointer-events: none;
+}
+
+/* Hue */
+.onoff button { min-height: 62px; font-size: 19px; }
+.sleep { grid-template-columns: auto; align-items: center; }
+.sleep span { padding: 0 4px; color: var(--muted); }
+.power { flex: none; display: grid; place-items: center; width: 66px; height: 66px; border-radius: 50%; }
+.power svg { width: 30px; }
+.unreachable .status { color: #ff9c8a; }
+.slider { position: relative; display: block; }
+label .slider { margin-top: 6px; }
+.level { color: var(--text); font-size: 17px; }
+.level {
+  position: absolute;
+  top: 0;
+  right: 16px;
+  line-height: 58px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+.level.over { right: auto; left: 16px; color: var(--ink); }   /* the half without the handle */
+.resting .level.over { color: var(--text); }
+.bri {
+  --fill: var(--accent);
+  -webkit-appearance: none;
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 58px;
+  border-radius: 16px;
+  overflow: hidden;
+  background: var(--field);
+  touch-action: pan-y;        /* sideways moves the slider, up and down scrolls */
+}
+.resting .bri { --fill: var(--rest); }
+.bri::-webkit-slider-runnable-track { height: 58px; }
+.bri::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 28px;
+  height: 58px;
+  border: solid var(--fill);
+  border-width: 15px 11px;
+  border-radius: 14px;
+  background: var(--ink);
+  box-shadow: -520px 0 0 506px var(--fill);     /* fills the track to the left */
+}
+.bri:disabled { opacity: .4; }
+
+/* Wemo */
+.plug { display: grid; justify-items: center; gap: 14px; padding: 10px 0 24px; }
+#plug-power { display: grid; place-items: center; width: 184px; height: 184px; border-radius: 50%; }
+#plug-power svg { width: 76px; stroke-width: 1.8; }
+#plug-status { font-size: 22px; font-weight: 600; text-align: center; }
+.days { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; }
+.days button { padding: 0; font-size: 15px; }
+
+.list { display: grid; gap: 8px; padding: 0; list-style: none; }
+.list:empty { display: none; }
+.list li { display: flex; align-items: center; gap: 8px; min-height: 54px; }
+.list li > div { flex: 1; min-width: 0; font-variant-numeric: tabular-nums; }
+.list button { flex: none; min-height: 48px; padding: 0 14px; }
+
+nav {
+  position: fixed;
+  z-index: 2;
+  inset: auto 0 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  padding: 6px 12px calc(env(safe-area-inset-bottom) + 6px);
+  border-top: 1px solid #2c2c2c;
+  background: #191919;
+}
+nav button { display: grid; justify-items: center; gap: 2px; min-height: 58px; background: none; color: var(--muted); font-size: 14px; }
+nav button:active { background: none; }
+nav svg { width: 28px; height: 28px; }
+nav button[aria-selected="true"] { color: var(--accent); }

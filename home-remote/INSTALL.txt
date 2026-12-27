@@ -1,0 +1,61 @@
+HOME REMOTE: SETUP
+
+One iPhone app for your lights (Hue) and your plug (Wemo). A Mac at home runs it.
+
+
+BEFORE YOU START
+  - The round Hue Bridge and the Wemo plug are on, and already on your home network.
+  - The Mac and the iPhone are on the same Wi-Fi.
+  - Set it up on ONE Mac per home. Two Macs would overwrite each other's Wemo
+    schedules. Everyone's phone can use the same Mac.
+
+
+PART 1: THE MAC
+  1. On the GitHub page, click the green Code button, then Download ZIP.
+  2. Open Downloads and double-click the zip if it isn't a folder yet. Open the
+     folder, then the "home-remote" folder inside it.
+  3. Double-click Install.command. The first time, macOS blocks it. Click Done, then
+     open System Settings > Privacy & Security, scroll down, click Open Anyway, and
+     enter your Mac password.
+  4. If the Mac offers to install "command line developer tools", click Install, wait
+     until it finishes, then double-click Install.command again.
+  5. If it asks to find devices on your local network, click Allow.
+  6. It looks for the Hue Bridge. Press Return if it found it.
+  7. At "Hue username", press Return, then press the round button on the bridge.
+  8. It looks for the Wemo plug. Press Return if it found it.
+  9. It offers to test the devices. Type y and press Return, or just press Return to
+     skip it. Skip it if something on the plug must not be switched off and on.
+ 10. It ends with an address such as http://Your-Mac.local:8190/. Keep it on screen.
+
+
+PART 2: THE IPHONE
+  1. Open Safari and type that address, including http://
+  2. Tap Share (the square with an arrow; it may be behind the ... button).
+  3. Tap Add to Home Screen, then Add.
+  4. Open it from the home screen. Hue and Wemo are the two tabs at the bottom.
+
+There is nothing to get from the App Store.
+
+
+GOOD TO KNOW
+  - The app only opens on your home Wi-Fi while the Mac is awake.
+  - Weekly schedules keep running when the Mac and the phone are away. Wemo timers,
+    auto-off and away mode need the Mac awake at home.
+  - Leave the bulbs switched on at the wall.
+  - Don't rely on it for a heater, an iron or anything unsafe to leave on.
+  - There is no password: anyone on your Wi-Fi can use it.
+
+
+IF SOMETHING DOESN'T WORK
+  - "Can't reach" a device: System Settings > Privacy & Security > Local Network,
+    and turn on Python and Terminal. Then run Install.command again.
+  - The page doesn't open: check that the Mac is awake and the iPhone is on the same
+    Wi-Fi, not mobile data. Try the second address the installer shows.
+  - Start over: delete config.json in the home-remote folder and in
+    ~/Library/Application Support/HomeRemote, then run Install.command again.
+
+
+TO REMOVE IT
+  First delete the weekly schedules in the app: they are stored on the bridge and the
+  plug. Then open Terminal, type cd and a space, drag the home-remote folder in, press
+  Return, and run:  ./install.sh --uninstall

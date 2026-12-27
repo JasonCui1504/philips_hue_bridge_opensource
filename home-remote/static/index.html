@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Home</title>
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#121212">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Home">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="format-detection" content="telephone=no">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+<link rel="icon" type="image/png" href="/icon-192.png">
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+
+<main id="hue" class="hue" role="tabpanel" aria-labelledby="tab-hue" hidden>
+  <h1>Hue</h1>
+  <p class="error" role="alert" hidden></p>
+  <div id="bulbs"><p class="muted">Connecting…</p></div>
+  <section class="card" id="hue-upcoming" hidden>
+    <h2>Upcoming</h2>
+    <ul class="list"></ul>
+  </section>
+  <form class="card" id="hue-weekly" hidden>
+    <h2>Weekly schedules</h2>
+    <ul class="list"></ul>
+    <div class="days" role="group" aria-label="Days"></div>
+    <div class="row">
+      <label>Time <span class="time"><input name="time" type="time" required></span></label>
+      <label>Bulbs <select name="target"></select></label>
+    </div>
+    <label>Brightness when turning on
+      <span class="slider"><input name="bri" class="bri" type="range" min="1" max="254" value="254"><output class="level"></output></span>
+    </label>
+    <div class="row">
+      <button type="submit" value="on">Add “turn on”</button>
+      <button type="submit" value="off">Add “turn off”</button>
+    </div>
+    <p class="muted small">The bridge runs these by itself, even when your Mac is away or off.</p>
+  </form>
+  <form class="card" id="pair" hidden>
+    <h2>Add the second bulb</h2>
+    <p class="muted">The bridge lists only one bulb. Switch the other on at the wall, within a few
+      steps of the bridge, then search.</p>
+    <label>Serial number (only if a search finds nothing)
+      <input name="serial" type="text" maxlength="6" pattern="[0-9A-Fa-f]{6}" placeholder="6 characters on the bulb"
+        title="6 characters: 0-9 and A-F" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false">
+    </label>
+    <button type="submit">Search for bulb</button>
+    <p class="muted result" role="status"></p>
+  </form>
+</main>
+
+<main id="wemo" class="wemo" role="tabpanel" aria-labelledby="tab-wemo" hidden>
+  <h1>Wemo</h1>
+  <p class="error" role="alert" hidden></p>
+  <section class="plug">
+    <button id="plug-power" type="button" aria-pressed="false" aria-label="Plug power" disabled>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v9M6.3 6.8a8 8 0 1 0 11.4 0"/></svg>
+    </button>
+    <p id="plug-status" role="status">Connecting…</p>
+  </section>
+
+  <section class="card">
+    <h2>Upcoming</h2>
+    <ul class="list" id="wemo-upcoming"></ul>
+    <p class="muted" id="wemo-none">Nothing planned</p>
+    <p class="muted small">Your Mac runs timers, auto-off and away mode, so it must be awake and at home for them.</p>
+  </section>
+
+  <section class="card" id="skipped" hidden>
+    <h2>Skipped</h2>
+    <ul class="list"></ul>
+    <button type="button" id="clear-skipped">Clear</button>
+  </section>
+
+  <form class="card" id="timer">
+    <h2>Countdown timer</h2>
+    <div class="row chips">
+      <button type="button" data-minutes="15">15 m</button>
+      <button type="button" data-minutes="30">30 m</button>
+      <button type="button" data-minutes="60">1 h</button>
+      <button type="button" data-minutes="120">2 h</button>
+    </div>
+    <label>Minutes <input name="minutes" type="number" inputmode="numeric" min="1" max="1440" step="1" required></label>
+    <div class="row">
+      <button type="submit" value="on">Turn on then</button>
+      <button type="submit" value="off">Turn off then</button>
+    </div>
+  </form>
+
+  <form class="card" id="weekly">
+    <h2>Weekly schedules</h2>
+    <ul class="list"></ul>
+    <div class="days" role="group" aria-label="Days"></div>
+    <label>Time <span class="time"><input name="time" type="time" required></span></label>
+    <div class="row">
+      <button type="submit" value="on">Add “turn on”</button>
+      <button type="submit" value="off">Add “turn off”</button>
+    </div>
+    <p class="error" hidden></p>
+    <p class="muted small">The plug runs these by itself, even when your Mac is away or off. After a power cut, they start again once your Mac is home.</p>
+  </form>
+
+  <form class="card" id="auto">
+    <h2>Auto-off</h2>
+    <p class="muted status"></p>
+    <label>Minutes after it turns on <input name="minutes" type="number" inputmode="numeric" min="1" max="1440" step="1" required></label>
+    <div class="row">
+      <button type="submit">Save</button>
+      <button type="button" class="stop">Disable</button>
+    </div>
+  </form>
+
+  <form class="card" id="away">
+    <h2>Away mode</h2>
+    <p class="muted status"></p>
+    <div class="row">
+      <label>From <span class="time"><input name="start" type="time" required></span></label>
+      <label>Until <span class="time"><input name="end" type="time" required></span></label>
+    </div>
+    <div class="row">
+      <button type="submit">Start</button>
+      <button type="button" class="stop">Stop</button>
+    </div>
+  </form>
+</main>
+
+<nav role="tablist" aria-label="Devices">
+  <button id="tab-hue" class="hue" type="button" role="tab" aria-controls="hue">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18h6M10 21h4M8.5 15a6 6 0 1 1 7 0v0H8.500z"/></svg>Hue</button>
+  <button id="tab-wemo" class="wemo" type="button" role="tab" aria-controls="wemo">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4"/></svg>Wemo</button>
+</nav>
+
+<template id="bulb">
+  <section class="card bulb">
+    <header>
+      <div>
+        <h2 class="name"></h2>
+        <p class="status muted"></p>
+      </div>
+      <button class="power" type="button" aria-pressed="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v9M6.3 6.8a8 8 0 1 0 11.4 0"/></svg>
+      </button>
+    </header>
+    <div class="row onoff">
+      <button class="on" type="button">On</button>
+      <button class="off" type="button">Off</button>
+    </div>
+    <div class="slider">
+      <input class="bri" type="range" min="1" max="254" value="1">
+      <output class="level"></output>
+    </div>
+    <div class="row">
+      <button class="fade-in" type="button">Fade in</button>
+      <button class="fade-out" type="button">Fade out</button>
+      <button class="blink" type="button">Blink</button>
+    </div>
+    <div class="row sleep" role="group" aria-label="Sleep timer: fade to off">
+      <span aria-hidden="true">Sleep</span>
+      <button type="button" data-minutes="10" aria-label="Fade to off over 10 minutes">10 m</button>
+      <button type="button" data-minutes="20" aria-label="Fade to off over 20 minutes">20 m</button>
+      <button type="button" data-minutes="30" aria-label="Fade to off over 30 minutes">30 m</button>
+    </div>
+  </section>
+</template>
+</body>
+</html>

@@ -1,4 +1,17 @@
-# Lamp remote for the original Hue Bridge
+# Hue and Wemo remotes for the iPhone
+
+Two home-screen web apps that a Mac at home serves. No cloud, no App Store, and
+nothing to `pip install`.
+
+| You have | Use | Steps |
+|---|---|---|
+| A round Hue Bridge **and** an old Wemo Mini plug | **Home remote**, in [`home-remote`](home-remote) | [Setup](home-remote/INSTALL.txt) |
+| Only a round Hue Bridge | **Lamp remote**, in this folder | [Setup](INSTALL.txt) |
+
+To download, click **Code > Download ZIP** above. Then open the folder for your app
+and double-click its `Install.command`.
+
+# Lamp remote: only Hue
 
 A home-screen web app for two (or more) white Philips Hue bulbs on a first-generation
 (round, 2012) Hue Bridge. A small Python server on a Mac serves the page and
