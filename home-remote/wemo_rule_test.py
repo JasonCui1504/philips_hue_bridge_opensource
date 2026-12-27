@@ -28,6 +28,30 @@ RULE_NAME = "Home remote test"
 TABLES = ("RULES", "RULEDEVICES", "TARGETDEVICES")
 BACKUPS = os.path.join(os.path.expanduser("~"), "Wemo rule backup")
 MAX_FILE = 5_000_000
+# A plug that never had a schedule has no rules file. This is the empty one that the
+# Wemo app would have made, with every table: plugs ignore a file that lacks some.
+BLANK = """
+CREATE TABLE RULES(RuleID PRIMARY KEY, Name TEXT NOT NULL, Type TEXT NOT NULL,
+  RuleOrder INTEGER, StartDate TEXT, EndDate TEXT, State TEXT, Sync INTEGER);
+CREATE TABLE RULEDEVICES(RuleDevicePK INTEGER PRIMARY KEY AUTOINCREMENT, RuleID INTEGER,
+  DeviceID TEXT, GroupID INTEGER, DayID INTEGER, StartTime INTEGER, RuleDuration INTEGER,
+  StartAction REAL, EndAction REAL, SensorDuration INTEGER, Type INTEGER, Value INTEGER,
+  Level INTEGER, ZBCapabilityStart TEXT, ZBCapabilityEnd TEXT, OnModeOffset INTEGER,
+  OffModeOffset INTEGER, CountdownTime INTEGER, EndTime INTEGER);
+CREATE TABLE DEVICECOMBINATION(DeviceCombinationPK INTEGER PRIMARY KEY AUTOINCREMENT,
+  RuleID INTEGER, SensorID TEXT, SensorGroupID INTEGER, DeviceID TEXT, DeviceGroupID INTEGER);
+CREATE TABLE GROUPDEVICES(GroupDevicePK INTEGER PRIMARY KEY AUTOINCREMENT, GroupID INTEGER,
+  DeviceID TEXT);
+CREATE TABLE LOCATIONINFO(LocationPk INTEGER PRIMARY KEY AUTOINCREMENT, cityName TEXT,
+  countryName TEXT, latitude TEXT, longitude TEXT, countryCode TEXT, region TEXT);
+CREATE TABLE BLOCKEDRULES(Primarykey INTEGER PRIMARY KEY AUTOINCREMENT, ruleId TEXT);
+CREATE TABLE RULESNOTIFYMESSAGE(RuleID INTEGER PRIMARY KEY AUTOINCREMENT,
+  NotifyRuleID INTEGER, Message TEXT, Frequency INTEGER);
+CREATE TABLE SENSORNOTIFICATION(SensorNotificationPK INTEGER PRIMARY KEY AUTOINCREMENT,
+  RuleID INTEGER, NotifyRuleID INTEGER, NotificationMessage TEXT, NotificationDuration INTEGER);
+CREATE TABLE TARGETDEVICES(TargetDevicesPK INTEGER PRIMARY KEY AUTOINCREMENT, RuleID INTEGER,
+  DeviceID TEXT, DeviceIndex INTEGER);
+"""
 
 
 class Stop(Exception):
@@ -37,6 +61,7 @@ class Stop(Exception):
 class Plug:
     def __init__(self, ip, ports=wemo.PORTS):
         self.ip, self.ports, self.port, self.info = ip, ports, None, ""
+        self.no_file = False        # did the last fetch find no rules file?
 
     def http(self, method, path, body=None, headers=None, timeout=5, port=None):
         conn = http.client.HTTPConnection(self.ip, port or self.port, timeout=timeout)
@@ -92,7 +117,10 @@ class Plug:
             self.soap("basicevent", "SetBinaryState", "<BinaryState>%d</BinaryState>" % on)
 
     def fetch(self):
-        """The rules on the plug, as (version, the zip file exactly as sent)."""
+        """The rules on the plug, as (version, the zip file exactly as sent).
+
+        With no rules file on the plug, that is a blank one.
+        """
         reply = self.soap("rules", "FetchRules")
         version = re.search(r"<ruleDbVersion>\s*(\d+)", reply)
         path = re.search(r"<ruleDbPath>\s*([^<\s]+)", reply)
@@ -100,26 +128,38 @@ class Plug:
             raise Stop("The plug didn't say where its rules are.")
         # Only ever ask the plug itself, whatever address the reply names.
         status, data = self.http("GET", urllib.parse.urlsplit(path[1]).path, timeout=15)
+        self.no_file = status == 404
+        if self.no_file:
+            return int(version[1]), blank_file()
         if status != 200:
-            raise Stop("The plug has no rules file to add to (HTTP %d). Making one from "
-                       "scratch is riskier, so this test stops here." % status)
+            raise Stop("The plug didn't hand over its rules file (HTTP %d)." % status)
         return int(version[1]), data
 
     def store(self, version, name, database):
-        packed = io.BytesIO()
-        with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as z:
-            z.writestr(name, database)
         # The plug wants the CDATA markers themselves escaped, and only applies the
         # file when processDb is 1.
         reply = self.soap("rules", "StoreRules",
                           "<ruleDbVersion>%d</ruleDbVersion><processDb>1</processDb>"
                           "<ruleDbBody>&lt;![CDATA[%s]]&gt;</ruleDbBody>"
-                          % (version, base64.b64encode(packed.getvalue()).decode()), 30)
+                          % (version, base64.b64encode(pack(name, database)).decode()), 30)
         if "successful" not in reply.lower():
             raise Stop("The plug didn't accept the rules.")
 
 
 # ---------------------------------------------------------------- the rules file
+
+def pack(name, database):
+    packed = io.BytesIO()
+    with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr(name, database)
+    return packed.getvalue()
+
+
+def blank_file():
+    with opened(b"") as (db, content):
+        db.executescript(BLANK)
+        return pack("temppluginRules.db", content())
+
 
 def unpack(data):
     """The (name, bytes) of the database in the plug's zip file."""
@@ -215,13 +255,16 @@ def back_up(udn, data):
 def restore(plug, data, pause=3):
     """Put the backed-up rules back, and check that the plug really has them."""
     name, original = unpack(data)
-    wanted, problem = rows(original), None
+    wanted, problem, missing = rows(original), None, False
     for attempt in range(4):
         if attempt:
             time.sleep(pause * attempt)
         try:
             plug.find()             # its port can change
             version, current = plug.fetch()
+            if plug.no_file and not missing:
+                missing = True      # maybe still storing, so believe it only the second time
+                continue
             if rows(unpack(current)[1]) == wanted:
                 os.remove(pending_path())
                 return
@@ -261,7 +304,10 @@ def look(plug):
     version, data = plug.fetch()
     database = unpack(data)[1]
     found = rows(database)
-    print("ok    read its rules file (version %d): %d rule(s)" % (version, len(found["RULES"])))
+    if plug.no_file:
+        print("ok    it has no schedules stored, and no rules file yet (version %d)" % version)
+    else:
+        print("ok    read its rules file (version %d): %d rule(s)" % (version, len(found["RULES"])))
     for table in TABLES:
         for row in found[table]:
             shown = {k: "(plug)" if k == "DeviceID" else v for k, v in row.items()}
@@ -305,9 +351,13 @@ def test(plug, version, data, database, lead=180, early=5, late=120, poll=2, who
     print("ok    backup saved: %s" % back_up(plug.tag("UDN"), data))
     try:
         plug.store(version + 1, name, changed)
-        time.sleep(min(3, lead / 4))
-        plug.find()
-        if rows(unpack(plug.fetch()[1])[1]) != rows(changed):
+        for _ in range(3):          # it may need a moment to store them
+            time.sleep(min(3, lead / 8))
+            plug.find()
+            kept = rows(unpack(plug.fetch()[1])[1]) == rows(changed)
+            if kept:
+                break
+        if not kept:
             raise Stop("The plug said yes but didn't keep the rule.")
         print("ok    rule stored on the plug")
         print("      It should turn itself %s at %s. Don't touch it. Watching..." % (
@@ -352,11 +402,16 @@ def main():
     finish_earlier(plug)
     version, data, database = look(plug)
 
-    on = plug.is_on()
+    on, no_file = plug.is_on(), plug.no_file
     print("\nPart 2: the test. It takes about 6 minutes and")
-    print("  - saves a backup of the rules shown above")
+    print("  - creates the plug's first rules file" if no_file else
+          "  - saves a backup of the rules shown above")
     print("  - stores one extra rule, so the plug turns itself %s" % ("off" if on else "on"))
-    print("  - puts the plug's own rules back, and switches it back %s" % ("on" if on else "off"))
+    print("  - %s, and switches it back %s" % (
+        "removes that rule again" if no_file else "puts the plug's own rules back",
+        "on" if on else "off"))
+    if no_file:
+        print("One thing can't be undone: an empty rules file stays on the plug afterwards.")
     print("Unplug any heater, iron or medical device from it first. Keep this Mac open and")
     print("don't unplug the Wemo until this says it has finished.")
     if input("Type yes to run the test: ").strip().lower() != "yes":

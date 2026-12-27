@@ -580,10 +580,26 @@ class RuleTest(unittest.TestCase):
                                time.time() + 60, 5, 1, .05)
 
     def test_unknown_files_are_left_alone(self):
-        for rules in (b"", b"not a zip"):
-            self.fake.rules = rules
-            self.assertRaises(rule_test.Stop, rule_test.look, self.plug)
+        self.fake.rules = b"not a zip"
+        self.assertRaises(rule_test.Stop, rule_test.look, self.plug)
         self.assertEqual(self.fake.stores, [])
+
+    def test_plug_without_a_rules_file(self):
+        self.fake.rules = None
+        self.fake.version = 0
+        self.assertTrue(self.run_test())
+        self.assertEqual((self.fake.stores, self.fake.on), ([1, 2], False))
+        self.assertEqual(self.fake.query("SELECT * FROM RULES"), [])
+        self.assertEqual(self.fake.query(
+            "SELECT count(*) FROM sqlite_master WHERE name NOT LIKE 'sqlite%'"), [(9,)])
+        self.assertFalse(os.path.exists(rule_test.pending_path()))
+
+    def test_plug_without_a_rules_file_refuses(self):
+        self.fake.rules, self.fake.mode = None, "refuses"
+        with mock.patch.object(rule_test.time, "sleep"), self.assertRaises(rule_test.Stop):
+            self.run_test()
+        self.assertEqual(len(self.fake.stores), 1)      # nothing to undo, so no second write
+        self.assertFalse(os.path.exists(rule_test.pending_path()))
 
     def test_days(self):
         data = rule_test.unpack(self.fake.rules)[1]
