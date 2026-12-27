@@ -79,7 +79,7 @@ class AppTest(unittest.TestCase):
     def test_state(self):
         self.light("2")["reachable"] = False
         same = {"on": True, "bri": 200, "fade": None, "sleep": None}
-        self.assertEqual(self.state(), {"search": None, "daily": None, "clock": None, "lamps": [
+        self.assertEqual(self.state(), {"search": None, "daily": None, "lamps": [
             {"id": "1", "name": "Lux Lamp 1", "reachable": True, **same},
             {"id": "2", "name": "Lux Lamp 2", "reachable": False, **same}]})
 
@@ -269,7 +269,7 @@ class AppTest(unittest.TestCase):
 
     def test_daily_is_stored_on_the_bridge(self):
         state = self.post("/api/daily", self.DAILY)
-        self.assertEqual(state["daily"], {**self.DAILY, "enabled": True})
+        self.assertEqual(state["daily"], {**self.DAILY, "enabled": True, "adjusted": False})
         on, off = self.bridge.schedules.values()
         self.assertEqual((on["localtime"], off["localtime"]), ("W127/T18:05:00", "W127/T21:30:00"))
         address = "/api/%s/groups/0/action" % USER
@@ -282,12 +282,13 @@ class AppTest(unittest.TestCase):
     def test_daily_change_replaces_the_old_pair(self):
         self.post("/api/daily", self.DAILY)
         changed = {"target": "2", "on": "07:00", "off": "06:00", "bri": 1}
-        self.assertEqual(self.post("/api/daily", changed)["daily"], {**changed, "enabled": True})
+        self.assertEqual(self.post("/api/daily", changed)["daily"],
+                         {**changed, "enabled": True, "adjusted": False})
         self.assertEqual(len(self.bridge.schedules), 2)
 
     def test_daily_stop_remembers_the_times(self):
         self.post("/api/daily", self.DAILY)
-        off = {**self.DAILY, "enabled": False}
+        off = {**self.DAILY, "enabled": False, "adjusted": False}
         self.assertEqual(self.post("/api/daily/stop")["daily"], off)
         self.assertEqual(self.bridge.schedules, {})
         self.assertEqual(self.new_lamps().status()["daily"], off)
@@ -313,18 +314,38 @@ class AppTest(unittest.TestCase):
             return real(method, path, body)
         with mock.patch.object(self.lamps.bridge, "call", call):
             self.post("/api/daily", {**self.DAILY, "on": "10:00"}, 502)
-        self.assertEqual(self.state()["daily"], {**self.DAILY, "enabled": True})
+        self.assertEqual(self.state()["daily"], {**self.DAILY, "enabled": True, "adjusted": False})
         self.assertEqual(len(self.bridge.schedules), 2)
 
-    def test_bridge_clock_problems_are_reported(self):
-        self.bridge.zone_offset = -3600
-        with mock.patch.object(server, "mac_time_zone", lambda: "Europe/Paris"):
-            self.assertEqual(self.state()["clock"], {"problem": "zone", "zone": "Europe/Paris"})
-            self.assertIsNone(self.post("/api/time-zone")["clock"])
-        self.assertIn(("PUT", "config", {"timezone": "Europe/Paris"}), self.bridge.writes)
-        self.bridge.clock_error = 900
-        self.lamps.clock_checked = None
-        self.assertEqual(self.state()["clock"]["problem"], "time")
+    def stored_times(self):
+        return [item["localtime"] for item in self.bridge.schedules.values()]
+
+    def test_daily_is_corrected_for_a_wrong_bridge_clock(self):
+        self.bridge.clock_error = -(6 * 60 + 10) * 60 - 86400 * 400
+        with mock.patch.object(server.time, "localtime", time.gmtime):
+            daily = self.post("/api/daily", self.DAILY)["daily"]
+        self.assertEqual(daily, {**self.DAILY, "enabled": True, "adjusted": True})
+        self.assertEqual(self.stored_times(), ["W127/T11:55:00", "W127/T15:20:00"])
+        self.assertEqual(self.new_lamps().status()["daily"], daily)
+
+    def test_daily_follows_changes_to_the_bridge_clock(self):
+        self.post("/api/daily", self.DAILY)
+        self.bridge.writes.clear()
+        self.lamps.sync_daily()
+        self.assertEqual(self.bridge.writes, [])
+        self.bridge.zone_offset = 8 * 3600
+        self.lamps.sync_daily()
+        self.assertEqual(self.stored_times(), ["W127/T02:05:00", "W127/T05:30:00"])
+        self.assertTrue(self.state()["daily"]["adjusted"])
+        self.bridge.zone_offset = 0
+        self.lamps.sync_daily()
+        self.assertEqual(self.stored_times(), ["W127/T18:05:00", "W127/T21:30:00"])
+
+    def test_sync_leaves_a_stopped_schedule_off(self):
+        self.post("/api/daily", self.DAILY)
+        self.post("/api/daily/stop")
+        self.lamps.sync_daily()
+        self.assertEqual(self.bridge.schedules, {})
 
     # -- pairing
 

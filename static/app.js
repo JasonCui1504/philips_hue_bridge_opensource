@@ -310,7 +310,7 @@ function renderDaily() {
   for (const control of $("daily").elements) control.disabled = !state;
   if (!state || !cards.size) return;
 
-  const { daily, clock, lamps } = state;
+  const { daily, lamps } = state;
   const options = lamps.map((l) => [l.id, l.name]);
   if (lamps.length > 1) options.unshift([ALL, lamps.length === 2 ? "Both" : "All"]);
   if (JSON.stringify(options) !== $("daily-target").dataset.options) {
@@ -331,21 +331,21 @@ function renderDaily() {
   $("daily-level").classList.toggle("covered", bri > 127);
 
   const running = Boolean(daily && daily.enabled);
-  setText($("daily-status"), (running ?
-    `On at ${showTime(daily.on)}, off at ${showTime(daily.off)}` : "Schedule is off") +
-    (dailyEdited ? ". Changes not saved" : ""));
+  const on = $("daily-on").value;
+  const off = $("daily-off").value;
+  for (const id of ["daily-on", "daily-off"]) {
+    $(id).parentElement.classList.toggle("empty", !$(id).value);
+  }
+  const now = running ? `On at ${showTime(daily.on)}, off at ${showTime(daily.off)}` : "Schedule is off";
+  const next = !on || !off ? "Choose both times" :
+    on === off ? "The two times must be different" :
+    dailyEdited ? "Changes not saved" : "";
+  setText($("daily-status"), next ? `${now}. ${next}` : now);
   setText($("daily-save"), running ? "Save changes" : "Start schedule");
-  $("daily-save").disabled = running && !dailyEdited;
+  $("daily-save").disabled = !on || !off || on === off || (running && !dailyEdited);
   $("daily-stop").disabled = !running;
 
-  $("clock").hidden = !clock;
-  if (clock) {
-    const zone = clock.problem === "zone";
-    setText($("clock-text"), zone ?
-      `The bridge is set to a different time zone than the Mac${clock.zone ? ` (${clock.zone})` : ""}, so the schedule would run at the wrong time.` :
-      "The bridge's clock is wrong, so the schedule would run at the wrong time. It sets itself from the internet through your router.");
-    $("fix-zone").hidden = !zone || !clock.zone;
-  }
+  $("daily-note").hidden = !(running && daily.adjusted);
 }
 
 for (const id of ["daily-on", "daily-off", "daily-target", "daily-bri"]) {
@@ -369,7 +369,6 @@ $("daily-stop").addEventListener("click", async () => {
   if (await send("/api/daily/stop", {})) dailyEdited = false;
   render();
 });
-$("fix-zone").addEventListener("click", () => send("/api/time-zone", {}));
 
 // ---------------------------------------------------------------- pairing
 

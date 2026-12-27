@@ -15,7 +15,7 @@ class FakeBridge(ThreadingHTTPServer):
         self.lights = {}
         for i in range(lamps):
             self.add_light()
-        self.zone_offset = None     # seconds from the real local time; None = correct
+        self.zone_offset = 0        # seconds from the real local time
         self.clock_error = 0
         self.button_polls = 0
         self.unpaired = 0       # bulbs that the next search will find
@@ -90,10 +90,7 @@ class FakeHandler(BaseHTTPRequestHandler):
             now, form = time.time() + b.clock_error, "%Y-%m-%dT%H:%M:%S"
             return self.reply({
                 "UTC": time.strftime(form, time.gmtime(now)),
-                "localtime": time.strftime(form, time.localtime(now + (b.zone_offset or 0)))})
-        if (self.command, path) == ("PUT", "config"):
-            b.zone_offset = None
-            return self.reply([{"success": {"/config/timezone": body["timezone"]}}])
+                "localtime": time.strftime(form, time.localtime(now + b.zone_offset))})
         if (self.command, path) == ("GET", "schedules"):
             return self.reply(b.schedules)
         if (self.command, path) == ("POST", "schedules"):

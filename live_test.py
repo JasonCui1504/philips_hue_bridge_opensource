@@ -119,12 +119,16 @@ def main():
         at = time.strftime("%H:%M", time.localtime(time.time() + 12 * 3600))
         reply = bridge.call("POST", "/schedules", server.daily_schedule(
             bridge.username, "Lamp remote test", server.ALL, at, {"on": False}))
+        shift = server.Lamps(bridge)._clock_shift()
         sid = str(reply[0]["success"]["id"])
         try:
             stored = bridge.call("GET", "/schedules").get(sid, {})
             check("Accepted by the bridge", stored.get("localtime") == "W127/T%s:00" % at)
         finally:
             bridge.call("DELETE", "/schedules/" + sid)
+        if abs(shift) >= server.CLOCK_TOLERANCE:
+            print("NOTE  The bridge's clock is %d min %s. The app corrects schedules for this."
+                  % (abs(shift), "ahead" if shift > 0 else "behind"))
         check("Removed again", sid not in bridge.call("GET", "/schedules"))
 
     problems = []
@@ -154,9 +158,6 @@ def main():
         if not lamp["reachable"]:
             problems.append("%s is unreachable: switch it on at the wall, wait a minute"
                             % lamp["name"])
-    if before["clock"]:
-        problems.append("the bridge's clock or time zone is wrong, so a daily schedule would "
-                        "run at the wrong time: see \"Every day\" in the app")
     if len(lamps) < 2:
         print("NOTE  The bridge knows fewer than 2 bulbs. To add one, open the app and use "
               "\"Search for bulb\", then run this again.")

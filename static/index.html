@@ -29,13 +29,9 @@
       <h2>Every day</h2>
       <p id="daily-status" class="status" role="status"></p>
     </div>
-    <div id="clock" hidden>
-      <p id="clock-text"></p>
-      <button id="fix-zone" type="button">Set the bridge's time zone</button>
-    </div>
     <div class="row">
-      <label>Turn on at <input id="daily-on" type="time" required></label>
-      <label>Turn off at <input id="daily-off" type="time" required></label>
+      <label>Turn on at <span class="time"><input id="daily-on" type="time" required></span></label>
+      <label>Turn off at <span class="time"><input id="daily-off" type="time" required></span></label>
     </div>
     <label>Bulbs <select id="daily-target"></select></label>
     <div>
@@ -49,6 +45,8 @@
       <button id="daily-save" type="submit">Save</button>
       <button id="daily-stop" type="button">Turn off schedule</button>
     </div>
+    <p id="daily-note" hidden>The bridge's clock is wrong, so the app corrects for it. After a power
+      cut, the Mac must be awake for 10 minutes to correct it again.</p>
   </form>
 
   <form id="pair" class="card" hidden>
