@@ -11,7 +11,7 @@ import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 
 import wemo_rules
-from common import AppError, log
+from common import AppError, log, unreachable
 
 PORTS = (49152, 49153, 49154, 49155)
 GRACE = 60              # an action more than this many seconds late is skipped
@@ -120,12 +120,12 @@ class Plug:
             status, data = self._http(place["ip"], place["port"], "POST",
                                       "/upnp/control/%s1" % service, body, headers, timeout)
             return status, data.decode("utf-8", "replace")
-        place = self.saved["location"]
+        place, problem = self.saved["location"], None
         if place:
             try:
                 return send(place)
-            except (OSError, http.client.HTTPException):
-                pass
+            except (OSError, http.client.HTTPException) as e:
+                problem = e
         # The port changes now and then, so look at the last address first.
         for ip in dict.fromkeys([place["ip"] if place else self.ip, self.ip]):
             found = self._look([ip], self.timeout)
@@ -136,8 +136,8 @@ class Plug:
                 except (OSError, http.client.HTTPException) as e:
                     log("wemo didn't answer: %s" % (e or type(e).__name__))
         self._start_scan()
-        raise AppError("Can't reach the Wemo plug. Check that it's plugged in and on the Wi-Fi.",
-                       code="unreachable")
+        raise unreachable(problem, "Can't reach the Wemo plug. Check that it's plugged in and "
+                                   "on the Wi-Fi.")
 
     @staticmethod
     def _state(reply):

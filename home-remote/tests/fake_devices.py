@@ -44,6 +44,7 @@ class FakeBridge(Fake):
         super().__init__(("127.0.0.1", port), BridgeHandler)
         self.lights, self.schedules, self.writes = {}, {}, []
         self.next_id, self.unpaired, self.fail, self.clock_error = 1, 0, None, 0
+        self.names_only = False     # very early firmware lists schedules like that
         self.timezone = "Europe/Paris"      # "none" is a bridge that was never told
         self.presses = 1        # requests for a username before the button is pressed
         for _ in range(bulbs):
@@ -77,6 +78,9 @@ class BridgeHandler(Quiet):
         if b.fail and b.fail == (self.command, path.split("/")[0]):
             return self.error(901, "internal error")
         parts = path.split("/")
+        if self.command == "GET" and b.names_only and parts[0] == "schedules":
+            return self.answer(json.dumps(b.schedules[parts[1]] if parts[1:] else {
+                k: {"name": v["name"]} for k, v in b.schedules.items()}).encode())
         if self.command == "GET" and path in ("lights", "schedules"):
             return self.answer(json.dumps(getattr(b, path)).encode())
         if (self.command, path) == ("GET", "config"):

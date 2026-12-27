@@ -48,7 +48,9 @@ GOOD TO KNOW
 
 IF SOMETHING DOESN'T WORK
   - "Can't reach" a device: System Settings > Privacy & Security > Local Network,
-    and turn on Python and Terminal. Then run Install.command again.
+    and turn on Python and Terminal. Restart the Mac, then try the app again.
+  - It stopped working after a macOS update: check that same setting, then run
+    Install.command again. Your settings and schedules are kept.
   - The page doesn't open: check that the Mac is awake and the iPhone is on the same
     Wi-Fi, not mobile data. Try the second address the installer shows.
   - Start over: delete config.json in the home-remote folder and in

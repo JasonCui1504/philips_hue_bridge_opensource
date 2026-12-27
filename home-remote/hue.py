@@ -7,7 +7,7 @@ import re
 import threading
 import time
 
-from common import AppError, log
+from common import AppError, log, unreachable
 
 ALL = "all"
 FADE_SECONDS = 30
@@ -55,8 +55,8 @@ class Bridge:
             data = conn.getresponse().read(1 << 20)
         except (OSError, http.client.HTTPException) as e:
             log("hue bridge unreachable: %s" % (e or type(e).__name__))
-            raise AppError("Can't reach the Hue Bridge. Check that it has power and is "
-                           "plugged into the router.", code="unreachable")
+            raise unreachable(e, "Can't reach the Hue Bridge. Check that it has power and is "
+                                 "plugged into the router.")
         finally:
             conn.close()
         try:
@@ -105,9 +105,18 @@ class Hue:
         self.ids = sorted(lights, key=int)
         return lights
 
+    def _schedules(self):
+        schedules = self.bridge.call("GET", "/schedules")
+        for sid in schedules:
+            # Early firmware lists names only. Other apps' schedules don't matter here.
+            if "command" not in schedules[sid] and schedules[sid].get("name", "").startswith(
+                    "Home remote"):
+                schedules[sid] = self.bridge.call("GET", "/schedules/" + sid)
+        return schedules
+
     def _read_timers(self):
         self.timers, self.weekly = {}, {}
-        for sid, item in self.bridge.call("GET", "/schedules").items():
+        for sid, item in self._schedules().items():
             # Progress is kept in the description, so it survives a restart.
             m = re.fullmatch(r"light=(\d+) end=(\d+) secs=(\d+) from=(\d+)",
                              item.get("description", ""))

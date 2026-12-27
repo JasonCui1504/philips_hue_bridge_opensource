@@ -258,6 +258,12 @@ class AppTest(unittest.TestCase):
             self.post("/api/sleep", {"target": "all", "minutes": 10}, 502)
             self.assertEqual(len(self.bridge.schedules), left)
 
+    def test_early_firmware_lists_schedule_names_only(self):
+        self.bridge.names_only = True
+        self.post("/api/daily", {"target": "all", "on": "18:00", "off": "21:00", "bri": 100})
+        self.post("/api/daily/stop", {})
+        self.assertEqual(self.bridge.schedules, {})
+
     def test_missing_time_zone_is_set(self):
         with mock.patch.object(server, "mac_timezone", return_value="America/New_York"):
             for path, body in (("/api/sleep", {"target": "all", "minutes": 10}),

@@ -243,10 +243,19 @@ class Lamps:
         self.known = sorted(lights, key=int)
         return lights
 
+    def _schedules(self):
+        schedules = self.bridge.call("GET", "/schedules")
+        for sid in schedules:
+            # Early firmware lists names only. Other apps' schedules don't matter here.
+            if "command" not in schedules[sid] and schedules[sid].get("name", "").startswith(
+                    "Lamp remote"):
+                schedules[sid] = self.bridge.call("GET", "/schedules/" + sid)
+        return schedules
+
     def _read_timers(self):
         """Our schedules, as {id: (light ID, end time, duration, starting level)}."""
         timers, daily = {}, {}
-        for sid, item in self.bridge.call("GET", "/schedules").items():
+        for sid, item in self._schedules().items():
             for kind, name in DAILY_NAMES.items():
                 if item.get("name") == name:
                     daily[sid] = (kind, item)
