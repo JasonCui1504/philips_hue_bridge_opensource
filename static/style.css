@@ -136,7 +136,25 @@ button:focus-visible, input:focus-visible { outline: 3px solid var(--text); outl
   font: inherit;
   font-size: 19px;
 }
-#clock { display: grid; gap: 10px; padding: 12px; border-radius: 16px; background: #4a3413; }
+/* Safari centres the time only in a flex box, and shows the current time in an
+   empty field, which looks like a choice. Say "Choose" until there is one. */
+#daily input[type="time"] { display: flex; align-items: center; line-height: 52px; }
+#daily input::-webkit-date-and-time-value { margin: 0; text-align: left; }
+.time { position: relative; display: block; }
+.time.empty:not(:focus-within) input { color: transparent; }
+.time.empty:not(:focus-within) input::-webkit-datetime-edit,
+.time.empty:not(:focus-within) input::-webkit-datetime-edit-fields-wrapper,
+.time.empty:not(:focus-within) input::-webkit-date-and-time-value { opacity: 0; }
+.time.empty:not(:focus-within)::after {
+  content: "Choose";
+  position: absolute;
+  inset: 0 auto 0 14px;
+  color: var(--muted);
+  font-size: 19px;
+  line-height: 52px;
+  pointer-events: none;
+}
+#daily-note { color: var(--muted); font-size: 15px; }
 select:focus-visible { outline: 3px solid var(--text); outline-offset: 2px; }
 
 #pair p, #pair label { color: var(--muted); font-size: 16px; }

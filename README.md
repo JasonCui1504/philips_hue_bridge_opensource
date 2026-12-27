@@ -44,7 +44,8 @@ again. Then rerun `./install.sh` to test both bulbs.
 - **Every day:** pick an on time, an off time, the bulbs and a brightness. The
   bridge stores and runs the schedule, so the phone and the Mac can both be off.
   It keeps going until you change it or turn it off. The bulbs must stay switched
-  on at the wall, and the app warns you if the bridge's clock or time zone is wrong.
+  on at the wall. If the bridge's own clock is wrong, the app shifts the stored
+  times to match and rechecks every 10 minutes while the Mac is awake.
 - **Fade in** goes from the lowest level up to the last brightness you chose.
 - **Both** uses the bridge's group 0, which is every bulb paired with it. On and
   fade in return each bulb to its own last brightness.

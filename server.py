@@ -26,7 +26,7 @@ SLEEP_MINUTES = (10, 20, 30)
 SCHEDULE_NAME = "Lamp remote sleep"
 DAILY_NAMES = {"on": "Lamp remote daily on", "off": "Lamp remote daily off"}
 CLOCK_CHECK_SECONDS = 600
-CLOCK_TOLERANCE = 120
+CLOCK_TOLERANCE = 2         # minutes
 MAX_BODY = 1024
 # Spelled out because is_private wrongly accepts 0.0.0.0/0 on older Pythons.
 LOCAL_RANGES = [ipaddress.IPv4Network(n) for n in
@@ -148,21 +148,30 @@ def light_path(target):
     return "/groups/0/action" if target == ALL else "/lights/%s/state" % target
 
 
-def daily_schedule(username, name, target, at, body):
-    """A v1 schedule that repeats every day at a local time (HH:MM)."""
+def add_minutes(at, minutes):
+    """HH:MM plus some minutes, wrapping at midnight."""
+    total = (int(at[:2]) * 60 + int(at[3:]) + minutes) % 1440
+    return "%02d:%02d" % divmod(total, 60)
+
+
+def minutes_between(a, b):
+    """From one HH:MM to another the short way round, -720 to 719."""
+    gap = int(b[:2]) * 60 + int(b[3:]) - int(a[:2]) * 60 - int(a[3:])
+    return (gap + 720) % 1440 - 720
+
+
+def daily_schedule(username, name, target, at, body, shift=0):
+    """A v1 schedule that repeats every day at a local time (HH:MM).
+
+    The shift is how many minutes the bridge's clock is ahead of the real time.
+    """
     return {
         "name": name,
-        "description": "target=%s" % target,
+        "description": "target=%s at=%s" % (target, at),
         "command": {"address": "/api/%s%s" % (username, light_path(target)),
                     "method": "PUT", "body": body},
-        "localtime": "W127/T%s:00" % at,    # 127 = all seven days
+        "localtime": "W127/T%s:00" % add_minutes(at, shift),    # 127 = all seven days
     }
-
-
-def mac_time_zone():
-    """This computer's zone name, such as "Europe/Paris", or None."""
-    link = os.path.realpath("/etc/localtime")
-    return link.split("/zoneinfo/", 1)[1] if "/zoneinfo/" in link else None
 
 
 class Lamps:
@@ -184,8 +193,6 @@ class Lamps:
         self.levels = saved["levels"]
         self.daily = saved["daily"]     # last daily schedule, kept while turned off
         self.daily_on_bridge = {}       # {schedule ID: ("on" or "off", settings)}
-        self.clock = None               # problem with the bridge's clock, if any
-        self.clock_checked = None
         self.fades = {}          # light ID: (direction, end on the monotonic clock)
         self.known = None        # light IDs on the bridge; None = not read yet
         self.timers = None       # our schedules on the bridge; None = not read yet
@@ -343,12 +350,8 @@ class Lamps:
                 })
             self._set_levels(levels)
             searching = round(self.search_end - time.monotonic())
-            if (self.clock_checked is None
-                    or time.monotonic() - self.clock_checked > CLOCK_CHECK_SECONDS):
-                self._check_clock()
             return {"lamps": lamps,
                     "daily": self._daily_status(),
-                    "clock": self.clock,
                     "search": {"seconds_left": searching} if searching > 0 else None}
 
     def power(self, target, on):
@@ -487,17 +490,41 @@ class Lamps:
         running = [(kind, item) for kind, item in self.daily_on_bridge.values()
                    if item.get("status", "enabled") == "enabled"]
         if not running:
-            return self.daily and dict(self.daily, enabled=False)
+            return self.daily and dict(self.daily, enabled=False, adjusted=False)
         # A time stays None if another app removed half of the pair.
-        found = {"target": ALL, "on": None, "off": None, "bri": 254, "enabled": True}
+        found = {"target": ALL, "on": None, "off": None, "bri": 254, "enabled": True,
+                 "adjusted": False}
         for kind, item in running:
-            at = re.search(r"T(\d\d:\d\d)", item.get("localtime", ""))
-            found[kind] = at and at[1]
-            lid = re.fullmatch(r"target=(\w+)", item.get("description", ""))
-            found["target"] = lid[1] if lid else ALL
+            stored = self._stored_time(item)
+            label = re.fullmatch(r"target=(\w+)(?: at=(\d\d:\d\d))?", item.get("description", ""))
+            found["target"] = label[1] if label else ALL
+            found[kind] = (label and label[2]) or stored
+            if stored and abs(minutes_between(found[kind], stored)) >= CLOCK_TOLERANCE:
+                found["adjusted"] = True
             if kind == "on":
                 found["bri"] = item["command"]["body"].get("bri", 254)
         return found
+
+    @staticmethod
+    def _stored_time(item):
+        """The time by the bridge's own clock at which a daily schedule fires."""
+        m = re.search(r"T(\d\d:\d\d)", item.get("localtime", ""))
+        return m and m[1]
+
+    def _clock_shift(self):
+        """How many minutes the bridge's clock is ahead of this computer's.
+
+        An old bridge can lose the time or sit in the wrong time zone, and it runs
+        schedules by its own clock, so stored times are moved by this much.
+        """
+        config = self.bridge.call("GET", "/config")
+        for key in ("localtime", "UTC"):    # without a time zone it has only UTC
+            try:
+                clock = calendar.timegm(time.strptime(config.get(key), "%Y-%m-%dT%H:%M:%S"))
+            except (TypeError, ValueError):
+                continue
+            return round((clock - calendar.timegm(time.localtime())) / 60)
+        raise AppError("The bridge didn't report its clock, so it can't run a schedule.")
 
     def _delete_daily(self, keep=()):
         for sid in list(self.daily_on_bridge):
@@ -518,13 +545,14 @@ class Lamps:
         with self.lock:
             self._ids(target)
             self._read_timers()
+            shift = self._clock_shift()
             created = []
             try:
                 # A slow fade leaves a bulb at minimum, so "on" always sets a level.
                 for kind, at, body in (("on", on, {"on": True, "bri": bri}),
                                        ("off", off, {"on": False})):
                     reply = self.bridge.call("POST", "/schedules", daily_schedule(
-                        self.bridge.username, DAILY_NAMES[kind], target, at, body))
+                        self.bridge.username, DAILY_NAMES[kind], target, at, body, shift))
                     created.append(str(reply[0]["success"]["id"]))
             except AppError:
                 for sid in created:
@@ -536,7 +564,6 @@ class Lamps:
             self.daily = {"target": target, "on": on, "off": off, "bri": bri}
             self._save()
             self._delete_daily()        # the previous pair
-            self.clock_checked = None
 
     def stop_daily(self):
         with self.lock:
@@ -547,33 +574,21 @@ class Lamps:
                 self._save()
             self._delete_daily()
 
-    def _check_clock(self):
-        """Compare the bridge's clock and time zone, which run the schedule, to ours."""
-        config = self.bridge.call("GET", "/config")
-        self.clock_checked = time.monotonic()
-
-        def parse(value):
-            try:
-                return calendar.timegm(time.strptime(value, "%Y-%m-%dT%H:%M:%S"))
-            except (TypeError, ValueError):
-                return None
-        utc, local = parse(config.get("UTC")), parse(config.get("localtime"))
-        now = time.time()
-        if utc is None or abs(utc - now) > CLOCK_TOLERANCE:
-            self.clock = {"problem": "time", "zone": None}
-        elif local is None or abs(local - calendar.timegm(time.localtime(now))) > CLOCK_TOLERANCE:
-            self.clock = {"problem": "zone", "zone": mac_time_zone()}
-        else:
-            self.clock = None
-
-    def set_time_zone(self):
-        """Give the bridge this Mac's time zone."""
+    def sync_daily(self):
+        """Store the schedule again if the bridge's clock was changed or lost."""
         with self.lock:
-            zone = mac_time_zone()
-            if not zone:
-                raise AppError("Couldn't read this Mac's time zone.")
-            self.bridge.call("PUT", "/config", {"timezone": zone})
-            self.clock_checked = None
+            self._read_timers()
+            daily = self._daily_status()
+            if not (daily and daily["enabled"] and daily["on"] and daily["off"]):
+                return
+            shift = self._clock_shift()
+            for kind, item in self.daily_on_bridge.values():
+                right = add_minutes(daily[kind], shift)
+                stored = self._stored_time(item)
+                if stored and abs(minutes_between(stored, right)) >= CLOCK_TOLERANCE:
+                    log("bridge clock changed, storing the daily schedule again")
+                    self.set_daily(daily["target"], daily["on"], daily["off"], daily["bri"])
+                    return
 
     # -- pairing
 
@@ -638,7 +653,6 @@ COMMANDS = {
         target(b), field(b, "on", is_time), field(b, "off", is_time),
         field(b, "bri", lambda v: is_int(v) and 1 <= v <= 254)),
     "/api/daily/stop": lambda lamps, b: lamps.stop_daily(),
-    "/api/time-zone": lambda lamps, b: lamps.set_time_zone(),
     "/api/search": lambda lamps, b: lamps.search(field(b, "serial", is_serial)),
 }
 
@@ -779,6 +793,7 @@ def main():
     # Bind only to the home-network address, and follow it when it changes.
     server = address = None
     waiting = False
+    next_sync = 0
     while True:
         current = lan_address(config)
         if current != address and server:
@@ -798,6 +813,14 @@ def main():
         elif not current and not waiting:
             waiting = True
             log("not on the bridge's network, waiting")
+        if server and time.time() >= next_sync:
+            next_sync = time.time() + CLOCK_CHECK_SECONDS
+            try:
+                lamps.sync_daily()
+            except AppError:
+                pass        # already logged; tried again next time
+            except (KeyError, TypeError, AttributeError, IndexError) as e:
+                log("unexpected bridge reply: %r" % e)
         time.sleep(5)
 
 
