@@ -18,6 +18,7 @@ import common  # noqa: E402
 import hue  # noqa: E402
 import server  # noqa: E402
 import wemo  # noqa: E402
+import wemo_rule_test as rule_test  # noqa: E402
 from fake_devices import USER, FakeBridge, FakePlug  # noqa: E402
 
 LOCAL = ipaddress.IPv4Network("127.0.0.0/24")
@@ -492,6 +493,104 @@ class WebTest(Base):
             f.write("{")
         self.assertEqual(common.Store(self.path).data, {})
         self.assertTrue(os.path.exists(self.path + ".unreadable"))
+
+
+class RuleTest(unittest.TestCase):
+    """The one-off test of schedules stored on the plug itself."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        for patch in (mock.patch.object(rule_test, "BACKUPS", os.path.join(folder.name, "b")),
+                      mock.patch.object(rule_test.signal, "signal"),
+                      mock.patch("builtins.print")):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.fake = FakePlug().start()
+        self.addCleanup(self.fake.server_close)
+        self.addCleanup(self.fake.shutdown)
+        self.plug = rule_test.Plug("127.0.0.1", [self.fake.server_address[1]]).find()
+        self.before = self.fake.query("SELECT * FROM RULES")
+
+    def run_test(self, **options):
+        return rule_test.test(self.plug, *rule_test.look(self.plug), **{
+            "lead": 2, "early": 1, "late": 1, "poll": .05, "whole_minute": False, **options})
+
+    def assert_put_back(self):
+        self.assertEqual(self.fake.query("SELECT * FROM RULES"), self.before)
+        self.assertEqual(self.fake.query("SELECT count(*) FROM RULEDEVICES"), [(0,)])
+        self.assertEqual(self.fake.query("SELECT cityName FROM LOCATIONINFO"), [("Testville",)])
+        self.assertFalse(os.path.exists(rule_test.pending_path()))
+
+    def test_works_and_puts_everything_back(self):
+        for on in (False, True):
+            self.fake.on = on
+            self.fake.fired.clear()
+            self.fake.sets.clear()
+            self.assertTrue(self.run_test())
+            self.assertEqual((self.fake.on, self.fake.sets), (on, [on]))
+            self.assert_put_back()
+        self.assertEqual(self.fake.stores, [8, 9, 10, 11])
+
+    def test_looking_changes_nothing(self):
+        rule_test.look(self.plug)
+        self.assertEqual((self.fake.stores, self.fake.sets), ([], []))
+
+    def test_never_runs(self):
+        self.fake.mode = "never runs"
+        self.assertFalse(self.run_test(lead=1, late=.2))
+        self.assert_put_back()
+
+    def test_refused_or_forgotten(self):
+        for mode in ("refuses", "forgets"):
+            self.fake.mode = mode
+            with self.assertRaises(rule_test.Stop):
+                self.run_test(lead=1)
+            self.assert_put_back()
+
+    def test_interrupted(self):
+        with mock.patch.object(rule_test, "watch", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_test()
+        self.assert_put_back()
+
+    def test_cut_off_then_run_again(self):
+        with mock.patch.object(rule_test, "watch", side_effect=KeyboardInterrupt), \
+                mock.patch.object(rule_test, "restore"):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_test()
+        self.assertEqual(len(self.fake.query("SELECT * FROM RULES")), 2)
+        rule_test.finish_earlier(self.plug)
+        self.assert_put_back()
+
+    def test_plug_lost_before_restore(self):
+        with mock.patch.object(rule_test, "watch", side_effect=KeyboardInterrupt), \
+                mock.patch.object(rule_test.Plug, "find", side_effect=[
+                    self.plug] + [rule_test.Stop("gone")] * 4), \
+                mock.patch.object(rule_test.time, "sleep"):
+            with self.assertRaisesRegex(rule_test.Stop, "NOT back yet"):
+                self.run_test()
+        self.assertTrue(os.path.exists(rule_test.pending_path()))
+        rule_test.finish_earlier(self.plug)
+        self.assert_put_back()
+
+    def test_switched_by_something_else(self):
+        self.fake.mode = "never runs"
+        self.assertRaisesRegex(rule_test.Stop, "too early", rule_test.watch, self.plug, True,
+                               time.time() + 60, 5, 1, .05)
+
+    def test_unknown_files_are_left_alone(self):
+        for rules in (b"", b"not a zip"):
+            self.fake.rules = rules
+            self.assertRaises(rule_test.Stop, rule_test.look, self.plug)
+        self.assertEqual(self.fake.stores, [])
+
+    def test_days(self):
+        data = rule_test.unpack(self.fake.rules)[1]
+        for day, expected in ((27, 1), (28, 2)):        # a Sunday and a Monday
+            when = datetime.datetime(2026, 12, day, 18, 5)
+            row = rule_test.rows(rule_test.add_rule(data, "u", when, True))["RULEDEVICES"][0]
+            self.assertEqual((row["DayID"], row["StartTime"]), (expected, 65100))
 
 
 if __name__ == "__main__":

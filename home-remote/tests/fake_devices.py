@@ -1,8 +1,14 @@
 """Stand-ins for the Hue Bridge and the Wemo plug."""
+import base64
+import io
 import json
+import os
 import re
+import sqlite3
+import tempfile
 import threading
 import time
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 USER = "test-user"
@@ -108,19 +114,80 @@ class FakePlug(Fake):
     def __init__(self, port=0, udn="uuid:Socket-1_0-TEST", name="Test plug"):
         super().__init__(("127.0.0.1", port), PlugHandler)
         self.on, self.udn, self.name, self.stuck, self.sets = False, udn, name, False, []
+        # Rules kept on the plug. mode: "works", "never runs", "forgets" or "refuses"
+        self.rules, self.version, self.mode, self.stores = rules_zip(), 7, "works", []
+        self.fired = set()
+
+    def query(self, sql):
+        with tempfile.TemporaryDirectory() as folder:
+            with zipfile.ZipFile(io.BytesIO(self.rules)) as z:
+                path = z.extract(z.namelist()[0], folder)
+            db = sqlite3.connect(path)
+            try:
+                return db.execute(sql).fetchall()
+            finally:
+                db.close()
+
+    def run_rules(self):
+        if self.mode != "works" or not self.rules:
+            return
+        now = time.localtime()
+        second = now.tm_hour * 3600 + now.tm_min * 60 + now.tm_sec
+        for rule, start, action in self.query(
+                "SELECT d.RuleID, StartTime, StartAction FROM RULEDEVICES d JOIN RULES r ON "
+                "r.RuleID = d.RuleID WHERE State = '1' AND r.Type = 'Simple Switch' AND "
+                "DayID = %d" % ((now.tm_wday + 1) % 7 + 1)):
+            if 0 <= second - start < 5 and rule not in self.fired:
+                self.fired.add(rule)
+                self.on = action == 1
+
+
+def rules_zip():
+    """A rules file with one old, switched-off rule, and a table that must survive."""
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, "rules.db")
+        db = sqlite3.connect(path)
+        db.executescript("""
+            CREATE TABLE RULES (RuleID PRIMARY KEY, Name TEXT NOT NULL, Type TEXT NOT NULL,
+                RuleOrder INTEGER, StartDate TEXT, EndDate TEXT, State TEXT, Sync INTEGER);
+            CREATE TABLE RULEDEVICES (RuleDevicePK INTEGER PRIMARY KEY AUTOINCREMENT,
+                RuleID INTEGER, DeviceID TEXT, GroupID INTEGER, DayID INTEGER, StartTime INTEGER,
+                RuleDuration INTEGER, StartAction REAL, EndAction REAL, SensorDuration INTEGER,
+                Type INTEGER, Value INTEGER, Level INTEGER, ZBCapabilityStart TEXT,
+                ZBCapabilityEnd TEXT, OnModeOffset INTEGER, OffModeOffset INTEGER,
+                CountdownTime INTEGER, EndTime INTEGER);
+            CREATE TABLE TARGETDEVICES (TargetDevicesPK INTEGER PRIMARY KEY AUTOINCREMENT,
+                RuleID INTEGER, DeviceID TEXT, DeviceIndex INTEGER);
+            CREATE TABLE LOCATIONINFO (LocationPk INTEGER PRIMARY KEY, cityName TEXT);
+            INSERT INTO RULES VALUES (4, 'Old rule', 'Simple Switch', 2, '12201982', '07301982',
+                '0', 'NOSYNC');
+            INSERT INTO LOCATIONINFO VALUES (1, 'Testville');""")
+        db.close()
+        with open(path, "rb") as f:
+            data = f.read()
+    packed = io.BytesIO()
+    with zipfile.ZipFile(packed, "w") as z:
+        z.writestr("temppluginRules.db", data)
+    return packed.getvalue()
 
 
 class PlugHandler(Quiet):
     def do_GET(self):
+        if self.path == "/rules.db":
+            return self.answer(self.server.rules or b"", 200 if self.server.rules else 404)
         if self.path != "/setup.xml":
             return self.answer(b"", 404)
         self.answer(("<?xml version='1.0'?><root xmlns='urn:Belkin:device-1-0'><device>"
                      "<deviceType>urn:Belkin:device:controllee:1</deviceType>"
-                     "<friendlyName>%s</friendlyName><UDN>%s</UDN></device></root>"
+                     "<friendlyName>%s</friendlyName><UDN>%s</UDN>"
+                     "<serviceType>urn:Belkin:service:rules:1</serviceType></device></root>"
                      % (self.server.name, self.server.udn)).encode())
 
     def do_POST(self):
         p, body = self.server, self.body().decode()
+        if self.path == "/upnp/control/rules1":
+            return self.rules(p, body)
+        p.run_rules()
         m = re.fullmatch(r'"urn:Belkin:service:basicevent:1#(Set|Get)BinaryState"',
                          self.headers.get("SOAPACTION", ""))
         if (self.path != "/upnp/control/basicevent1" or not m
@@ -137,3 +204,18 @@ class PlugHandler(Quiet):
                 p.on, value = wanted == "1", wanted
         self.answer(("<s:Envelope><s:Body><u:%sBinaryStateResponse><BinaryState>%s</BinaryState>"
                      "</u:%sBinaryStateResponse></s:Body></s:Envelope>" % (m[1], value, m[1])).encode())
+
+    def rules(self, p, body):
+        action = self.headers.get("SOAPACTION", "").strip('"').rpartition("#")[2]
+        if action == "FetchRules":
+            # An address that isn't the plug's: only the path may be used.
+            return self.answer(("<ruleDbVersion>%d</ruleDbVersion><ruleDbPath>"
+                                "http://203.0.113.9:1/rules.db</ruleDbPath>" % p.version).encode())
+        m = re.search(r"<ruleDbVersion>(\d+)</ruleDbVersion><processDb>1</processDb>"
+                      r"<ruleDbBody>&lt;!\[CDATA\[([A-Za-z0-9+/=]+)\]\]&gt;</ruleDbBody>", body)
+        p.stores.append(int(m[1]))
+        if p.mode == "refuses":
+            return self.answer(b"<errorInfo>failed</errorInfo>")
+        if p.mode != "forgets":
+            p.version, p.rules = int(m[1]), base64.b64decode(m[2])
+        self.answer(b"<errorInfo>Storing of rules DB Successful!</errorInfo>")

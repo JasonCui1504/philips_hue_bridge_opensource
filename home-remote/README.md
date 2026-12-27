@@ -46,6 +46,13 @@ auto-off for anything that is unsafe when left on, such as a heater or an iron.
 - **Finding the plug:** if it stops answering, the server tries its four ports, then
   scans the home network for the same plug by its ID. It never switches to another.
 
+## Can the plug run a schedule by itself?
+
+`Test Wemo schedule.command` finds out. It first only looks, and asks before it stores
+one rule on the plug. It keeps a backup in `~/Wemo rule backup`, watches for about
+6 minutes, then puts the plug's own rules back. If it is cut off, run it again: it
+puts them back first. The app itself never stores anything on the plug.
+
 ## Security
 
 The server listens only on the Mac's home-network address and drops clients from
