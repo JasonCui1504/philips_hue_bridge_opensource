@@ -4,6 +4,7 @@ import ipaddress
 import json
 import os
 import random
+import re
 import sys
 import tempfile
 import threading
@@ -208,6 +209,14 @@ class HueTest(Base):
         self.post("hue/weekly/delete", 404, id=99)
         self.assertEqual(self.post("hue/weekly/delete", id=1)["weekly"], [])
         self.assertEqual(list(self.bridge.schedules), ["99"])
+
+    def test_finished_sleep_timers_are_cleaned_up(self):
+        self.post("hue/sleep", target="all", minutes=10)
+        item = self.bridge.schedules["1"]
+        item["description"] = re.sub(r"end=\d+", "end=%d" % (time.time() - 300),
+                                     item["description"])       # a bridge that kept it
+        self.hue.sync_weekly()
+        self.assertEqual(list(self.bridge.schedules), ["2"])
 
     def test_bridge_time(self):
         for days, at, shift, expected in (

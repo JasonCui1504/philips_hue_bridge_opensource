@@ -94,6 +94,8 @@ class FakeHandler(BaseHTTPRequestHandler):
         if (self.command, path) == ("GET", "schedules"):
             return self.reply(b.schedules)
         if (self.command, path) == ("POST", "schedules"):
+            if "autodelete" in body:        # as a real first-generation bridge answers
+                return self.error(6, "parameter, autodelete, not available")
             if len(body["name"]) > 32 or len(body["description"]) > 64:
                 return self.error(7, "invalid value")
             sid = str(b.next_id)

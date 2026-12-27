@@ -9,6 +9,8 @@ import sys
 import time
 
 import server
+from common import AppError
+from hue import Bridge
 
 
 def main():
@@ -47,6 +49,14 @@ def main():
             raise RuntimeError("the device didn't report the expected state")
 
     def test_hue():
+        try:
+            info = Bridge(config["bridge_ip"], config["username"], config["bridge_port"]).call(
+                "GET", "/config")
+            print("      Bridge software %s, API %s, clock %s" % tuple(
+                info.get(k, "?") for k in ("swversion", "apiversion", "localtime")))
+        except AppError as e:
+            print("      Bridge details unknown: %s" % e)
+        problems = []
         bulbs = call("hue/state")["bulbs"]
         for b in bulbs:
             print("      ID %s  %s  (%s%s)" % (b["id"], b["name"], "on" if b["on"] else "off",
@@ -80,10 +90,14 @@ def main():
                 step("fade in starts", "fade", lambda b: b["fade"]["direction"] == "in",
                      direction="in")
                 time.sleep(1)
-                for minutes in (10, 20, 30):
-                    step("%d min sleep timer" % minutes, "sleep",
-                         lambda b: b["sleep"]["minutes"] == minutes, minutes=minutes)
-                step("sleep timer cancelled", "sleep/cancel", lambda b: not b["sleep"])
+                try:            # after a problem here, the rest is still worth testing
+                    for minutes in (10, 20, 30):
+                        step("%d min sleep timer" % minutes, "sleep",
+                             lambda b: b["sleep"]["minutes"] == minutes, minutes=minutes)
+                    step("sleep timer cancelled", "sleep/cancel", lambda b: not b["sleep"])
+                except RuntimeError as e:
+                    print("FAIL  %s: sleep timer: %s" % (label, e))
+                    problems.append("sleep timers")
                 step("off", "power", lambda b: not b["on"], on=False)
                 time.sleep(1)
         finally:
@@ -99,6 +113,8 @@ def main():
         check("weekly schedule stored on the bridge", len(added) == 1)
         after = call("hue/weekly/delete", id=added[0]["id"])["weekly"]
         check("weekly schedule removed", {w["id"] for w in after} == old)
+        if problems:
+            raise RuntimeError("sleep timers don't work on this bridge")
         if len(bulbs) < 2:
             print("NOTE  Only one bulb is paired. Open the Hue tab and use \"Search for bulb\".")
         if len(usable) < len(bulbs):
