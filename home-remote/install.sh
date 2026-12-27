@@ -85,7 +85,7 @@ except server.ConfigError as e:
 
 stop_server
 mkdir -p "$APP/static" "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
-cp common.py hue.py wemo.py server.py live_test.py config.json "$APP/"
+cp common.py hue.py wemo.py wemo_rules.py server.py live_test.py config.json "$APP/"
 cp static/* "$APP/static/"
 
 "$PYTHON" - "$PLIST" "$LABEL" "$PYTHON" "$APP" "$LOG" <<'PY'

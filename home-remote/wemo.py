@@ -1,4 +1,5 @@
-"""An old Wemo Mini plug, and the timers and schedules this Mac runs for it."""
+"""An old Wemo Mini plug, the timers this Mac runs for it, and its own schedules."""
+import base64
 import datetime
 import html
 import http.client
@@ -6,15 +7,18 @@ import random
 import re
 import threading
 import time
+import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 
+import wemo_rules
 from common import AppError, log
 
 PORTS = (49152, 49153, 49154, 49155)
-SERVICE = "urn:Belkin:service:basicevent:1"
 GRACE = 60              # an action more than this many seconds late is skipped
 SCAN_EVERY = 120        # seconds between scans of the network
 MAX_ITEMS = 50
+SYNC_EVERY = 3600       # seconds between checks of the plug's clock and schedules
+SYNC_RETRY = 60
 
 
 class Plug:
@@ -42,15 +46,16 @@ class Plug:
         try:
             conn.request(method, path, body, headers or {})
             response = conn.getresponse()
-            return response.status, response.read(1 << 18).decode("utf-8", "replace")
+            return response.status, response.read(wemo_rules.MAX_FILE)
         finally:
             conn.close()
 
     def _probe(self, ip, port, timeout):
         try:
-            status, text = self._http(ip, port, "GET", "/setup.xml", timeout=timeout)
+            status, data = self._http(ip, port, "GET", "/setup.xml", timeout=timeout)
         except (OSError, http.client.HTTPException):
             return None
+        text = data.decode("utf-8", "replace")
 
         def tag(name):
             m = re.search(r"<%s>([^<]*)</%s>" % (name, name), text)
@@ -101,18 +106,20 @@ class Plug:
 
     # -- talking to it
 
-    def _soap(self, action, value=""):
+    def _soap(self, action, value="", service="basicevent", timeout=None):
+        kind = "urn:Belkin:service:%s:1" % service
         body = ('<?xml version="1.0" encoding="utf-8"?>'
                 '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" '
                 's:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body>'
                 '<u:%s xmlns:u="%s">%s</u:%s></s:Body></s:Envelope>'
-                % (action, SERVICE, value, action)).encode()
+                % (action, kind, value, action)).encode()
         headers = {"Content-Type": 'text/xml; charset="utf-8"',
-                   "SOAPACTION": '"%s#%s"' % (SERVICE, action)}
+                   "SOAPACTION": '"%s#%s"' % (kind, action)}
 
         def send(place):
-            return self._http(place["ip"], place["port"], "POST",
-                              "/upnp/control/basicevent1", body, headers)
+            status, data = self._http(place["ip"], place["port"], "POST",
+                                      "/upnp/control/%s1" % service, body, headers, timeout)
+            return status, data.decode("utf-8", "replace")
         place = self.saved["location"]
         if place:
             try:
@@ -150,8 +157,56 @@ class Plug:
         if self._state(reply) != on and self.get() != on:
             raise AppError("The Wemo plug didn't switch. Try again.")
 
+    # -- its own clock and schedules
+
+    def _ask(self, service, action, value="", timeout=10):
+        status, text = self._soap(action, value, service, timeout)
+        if status != 200 or re.search(r"<(\w+:)?Fault>", text):    # some send errors as 200
+            log("wemo refused %s: %d %s" % (action, status, text[:300]))
+            raise AppError("The Wemo plug refused to store its schedule or clock.")
+        return text
+
+    def set_clock(self):
+        """Give the plug this Mac's time. It doesn't know it by itself."""
+        now = time.time()
+        self._ask("timesync", "TimeSync", (
+            "<UTC>%d</UTC><TimeZone>%s</TimeZone><dst>%d</dst><DstSupported>%d</DstSupported>"
+            % (now, zone(time.timezone), time.localtime(now).tm_isdst > 0, time.daylight != 0)))
+
+    def fetch_rules(self):
+        """The plug's schedule file as (version, zip), a blank one if it has none."""
+        reply = self._ask("rules", "FetchRules")
+        version = re.search(r"<ruleDbVersion>\s*(\d+)", reply)
+        path = re.search(r"<ruleDbPath>\s*([^<\s]+)", reply)
+        if not version or not path:
+            raise AppError("This Wemo plug can't store schedules.")
+        place = self.saved["location"]
+        try:        # only ever ask the plug itself, whatever address the reply names
+            status, data = self._http(place["ip"], place["port"], "GET",
+                                      urllib.parse.urlsplit(path[1]).path, timeout=10)
+        except (OSError, http.client.HTTPException) as e:
+            raise AppError("The Wemo plug stopped answering. Try again.") from e
+        if status not in (200, 404):
+            raise AppError("The Wemo plug didn't hand over its schedules.")
+        return int(version[1]), data if status == 200 else wemo_rules.blank_file()
+
+    def store_rules(self, version, data):
+        # The CDATA markers must be escaped, and processDb makes the plug use the file.
+        reply = self._ask("rules", "StoreRules",
+                          "<ruleDbVersion>%d</ruleDbVersion><processDb>1</processDb>"
+                          "<ruleDbBody>&lt;![CDATA[%s]]&gt;</ruleDbBody>"
+                          % (version, base64.b64encode(data).decode()), 30)
+        if "successful" not in reply.lower():
+            raise AppError("The Wemo plug didn't accept the schedule.")
+
 
 # ---------------------------------------------------------------- times
+
+def zone(seconds_west):
+    """The standard time zone as the plug wants it, such as -07.00."""
+    hours = -seconds_west / 3600
+    return ("-" if hours < 0 else "") + "%05.2f" % abs(hours)
+
 
 def clock_on(day, at):
     """The timestamp of HH:MM, local time, on a date."""
@@ -198,7 +253,10 @@ def plan_away(start, end, now, after, rng=random):
 # ---------------------------------------------------------------- engine
 
 class Wemo:
-    """Runs the plug's timers and schedules, and keeps them on disk.
+    """Runs the plug's timers and away mode, and keeps them on disk.
+
+    The plug runs the weekly schedules itself. The Mac keeps a copy, and while it is at
+    home it sets the plug's clock and puts back schedules that went missing.
 
     Actions are removed from disk before they run, so none can run twice. One that
     is more than GRACE seconds late, usually because the Mac slept, is skipped.
@@ -208,12 +266,15 @@ class Wemo:
         self.plug, self.store = plug, store
         self.saved = store.section("wemo", {
             "timers": [], "weekly": [], "next_id": 1, "was_on": None, "skipped": [],
+            "rules_unsure": False,      # may the plug hold something else than "weekly"?
             "auto_off": {"minutes": None, "at": None},
             "away": {"enabled": False, "start": None, "end": None, "plan": [], "until": 0}})
         self.io = threading.RLock()     # one conversation with the plug at a time
         self.lock = store.lock
         self.pending = []               # due actions, retried until GRACE runs out
-        self.checked = time.time()      # weekly times up to here have been handled
+        self.next_sync = 0
+        self.sync_error = None
+        self.settle = 2                 # seconds the plug gets to store schedules
         self.on = None
         self.error = None
         self.next_poll = 0
@@ -224,6 +285,8 @@ class Wemo:
     def _seen(self, on):
         """Note the plug's state, and start or stop the auto-off countdown."""
         with self.lock:
+            if self.on is None:         # back after a gap: it may have lost its clock
+                self.next_sync = 0
             self.on, self.error = on, None
             if on != self.saved["was_on"]:
                 self.saved["was_on"] = on
@@ -253,6 +316,46 @@ class Wemo:
         active = time.monotonic() - self.watched < 15
         self.next_poll = time.monotonic() + (4 if active else 20)
 
+    # -- the schedules on the plug
+
+    def _push(self, items):
+        """Make the plug hold exactly these weekly schedules, and check that it does."""
+        with self.io:
+            self.plug.set_clock()
+            version, data = self.plug.fetch_rules()
+            wanted = wemo_rules.wanted(items)
+            if wemo_rules.ours(data) != wanted:
+                with self.lock:
+                    self.saved["rules_unsure"] = True
+                    self.store.save()
+                self.next_sync = time.time() + SYNC_RETRY
+                self.plug.store_rules(version + 1, wemo_rules.replace(
+                    data, self.plug.saved["location"]["udn"], items))
+                for _ in range(3):
+                    time.sleep(self.settle)
+                    if wemo_rules.ours(self.plug.fetch_rules()[1]) == wanted:
+                        break
+                else:
+                    raise AppError("The Wemo plug didn't keep the schedule. Try again.")
+                log("weekly schedules stored on the plug: %d" % len(wanted))
+            with self.lock:
+                self.sync_error = None
+                self.saved["weekly"] = items
+                self.saved["rules_unsure"] = False
+                self.store.save()
+            self.next_sync = time.time() + SYNC_EVERY
+
+    def sync(self):
+        """Refresh the plug's clock and repair its schedules, if it has any of ours."""
+        with self.io:
+            if not self.saved["weekly"] and not self.saved["rules_unsure"]:
+                return
+            self.next_sync = time.time() + SYNC_RETRY
+            try:
+                self._push(self.saved["weekly"])
+            except AppError as e:
+                self.sync_error = str(e)
+
     # -- the clock
 
     def _skip(self, what, at, on, reason):
@@ -266,12 +369,6 @@ class Wemo:
         for timer in [t for t in s["timers"] if t["at"] <= now]:
             s["timers"].remove(timer)
             due.append(("Timer", timer["at"], timer["on"]))
-        for item in s["weekly"]:
-            if item["enabled"]:
-                at = next_time(item["days"], item["time"], max(self.checked, item["skip"]))
-                if at <= now:
-                    due.append(("Weekly schedule", at, item["on"]))
-        self.checked = now
         if s["auto_off"]["at"] and s["auto_off"]["at"] <= now:
             due.append(("Auto-off", s["auto_off"]["at"], False))
             s["auto_off"]["at"] = None
@@ -326,6 +423,8 @@ class Wemo:
                 self.tick()
                 if time.monotonic() >= self.next_poll:
                     self.poll()
+                if self.on is not None and time.time() >= self.next_sync:
+                    self.sync()
             except Exception as e:          # the clock must never stop
                 log("wemo engine: %r" % e)
             time.sleep(1)
@@ -338,8 +437,8 @@ class Wemo:
         with self.lock:
             s = self.saved
             coming = [("timer", t["id"], t["at"], t["on"]) for t in s["timers"]]
-            coming += [("weekly", w["id"], next_time(w["days"], w["time"], max(now, w["skip"])),
-                        w["on"]) for w in s["weekly"] if w["enabled"]]
+            coming += [("weekly", w["id"], next_time(w["days"], w["time"], now), w["on"])
+                       for w in s["weekly"] if w["enabled"]]
             if s["auto_off"]["at"]:
                 coming.append(("auto", 0, s["auto_off"]["at"], False))
             if s["away"]["enabled"] and s["away"]["plan"]:
@@ -352,6 +451,7 @@ class Wemo:
                              for kind, i, at, on in sorted(coming, key=lambda c: c[2])],
                 "weekly": [{k: w[k] for k in ("id", "days", "time", "on", "enabled")}
                            for w in s["weekly"]],
+                "weekly_error": self.sync_error,
                 "auto_off": s["auto_off"]["minutes"],
                 "away": {k: s["away"][k] for k in ("enabled", "start", "end")},
                 "skipped": [dict(x) for x in s["skipped"]]}
@@ -375,38 +475,38 @@ class Wemo:
             self.store.save()
 
     def add_weekly(self, days, at, on):
-        with self.lock:
-            if len(self.saved["weekly"]) >= MAX_ITEMS:
+        with self.io:
+            items = self.saved["weekly"]
+            if len(items) >= MAX_ITEMS:
                 raise AppError("Too many schedules. Delete one first.", 409, "full")
-            self.saved["weekly"].append({"id": self._new_id(), "days": sorted(days), "time": at,
-                                         "on": on, "enabled": True, "skip": 0})
-            self.store.save()
+            with self.lock:
+                item = {"id": self._new_id(), "days": sorted(days), "time": at, "on": on,
+                        "enabled": True}
+            self._push(items + [item])
 
-    def _weekly(self, wid):
-        for item in self.saved["weekly"]:
-            if item["id"] == wid:
-                return item
-        raise AppError("That schedule no longer exists.", 404, "not_found")
+    def _change_weekly(self, wid, change):
+        """Store the schedules with this one changed, or gone if change is None."""
+        with self.io:
+            items = self.saved["weekly"]
+            if not any(w["id"] == wid for w in items):
+                raise AppError("That schedule no longer exists.", 404, "not_found")
+            self._push([{**w, **change} if w["id"] == wid else w for w in items
+                        if w["id"] != wid or change is not None])
 
     def enable_weekly(self, wid, enabled):
-        with self.lock:
-            self._weekly(wid).update(enabled=enabled, skip=0)
-            self.store.save()
+        self._change_weekly(wid, {"enabled": enabled})
 
     def delete_weekly(self, wid):
-        with self.lock:
-            self.saved["weekly"].remove(self._weekly(wid))
-            self.store.save()
+        self._change_weekly(wid, None)
 
     def cancel(self, kind, item):
-        """Cancel something upcoming. A weekly schedule skips only its next time."""
+        """Cancel something upcoming. A weekly schedule is paused."""
+        if kind == "weekly":
+            return self.enable_weekly(item, False)
         with self.lock:
             s = self.saved
             if kind == "timer":
                 s["timers"] = [t for t in s["timers"] if t["id"] != item]
-            elif kind == "weekly":
-                w = self._weekly(item)
-                w["skip"] = next_time(w["days"], w["time"], max(time.time(), w["skip"]))
             elif kind == "auto":
                 s["auto_off"]["at"] = None
             else:

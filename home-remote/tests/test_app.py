@@ -18,7 +18,7 @@ import common  # noqa: E402
 import hue  # noqa: E402
 import server  # noqa: E402
 import wemo  # noqa: E402
-import wemo_rule_test as rule_test  # noqa: E402
+import wemo_rules  # noqa: E402
 from fake_devices import USER, FakeBridge, FakePlug  # noqa: E402
 
 LOCAL = ipaddress.IPv4Network("127.0.0.0/24")
@@ -53,7 +53,9 @@ class Base(unittest.TestCase):
 
     def new_wemo(self, ip="127.0.0.1", ports=None, store=None):
         store = store or self.store
-        return wemo.Wemo(wemo.Plug(ip, LOCAL, store, ports or [1, self.plug.server_port], 1), store)
+        w = wemo.Wemo(wemo.Plug(ip, LOCAL, store, ports or [1, self.plug.server_port], 1), store)
+        w.settle = 0
+        return w
 
     def request(self, method, path, body=None, **headers):
         conn = http.client.HTTPConnection("127.0.0.1", self.app.server_port, timeout=10)
@@ -351,34 +353,102 @@ class WemoTest(Base):
         state = self.post("wemo/cancel", kind="timer", id=state["upcoming"][0]["id"])
         self.assertEqual(state["upcoming"], [])
 
-    def weekly_in(self, seconds):
-        """A weekly schedule due this many seconds from now, to the minute."""
-        when = datetime.datetime.fromtimestamp(time.time() + seconds)
-        self.post("wemo/weekly", days=[when.weekday()], time=when.strftime("%H:%M"), on=True)
-        return when.replace(second=0, microsecond=0).timestamp()
+    WEEKLY = {"days": [6, 0], "time": "18:05", "on": True}
 
-    def test_weekly_runs_and_comes_back_next_week(self):
-        due = self.weekly_in(3600)
-        self.wemo.tick(due - 1)
-        self.assertEqual(self.plug.sets, [])
-        self.wemo.tick(due + 1)
-        self.wemo.tick(due + 2)
-        self.assertEqual(self.plug.sets, [True])
-        self.wemo.tick(due + 7 * 86400 + 3601)          # slept through the next one
-        self.assertEqual(self.plug.sets, [True])
-        self.assertEqual(len(self.wemo.saved["skipped"]), 1)
+    def on_plug(self):
+        return self.plug.query("SELECT DayID, StartTime, StartAction, EndAction, DeviceID FROM "
+                               "RULEDEVICES ORDER BY StartTime, DayID")
 
-    def test_weekly_skip_once_pause_and_delete(self):
-        due = self.weekly_in(3600)
-        wid = self.get("wemo")["weekly"][0]["id"]
-        state = self.post("wemo/cancel", kind="weekly", id=wid)
-        self.assertAlmostEqual(state["upcoming"][0]["at"] - due, 7 * 86400, delta=3601)
-        self.wemo.tick(due + 1)
-        self.assertEqual(self.plug.sets, [])
-        state = self.post("wemo/weekly/enable", id=wid, enabled=False)
-        self.assertEqual((state["upcoming"], state["weekly"][0]["enabled"]), ([], False))
-        self.assertEqual(self.post("wemo/weekly/delete", id=wid)["weekly"], [])
-        self.post("wemo/weekly/delete", 404, id=wid)
+    def test_weekly_is_stored_on_the_plug(self):
+        state = self.post("wemo/weekly", **self.WEEKLY)
+        self.assertEqual(state["weekly"], [{**self.WEEKLY, "days": [0, 6], "id": 1, "enabled": True}])
+        self.assertEqual(self.upcoming(state), [("weekly", True)])
+        udn = self.plug.udn         # Sunday is 1, Monday is 2
+        self.assertEqual(self.on_plug(), [(1, 65100, 1, 1, udn), (2, 65100, 1, 1, udn)])
+        self.assertAlmostEqual(int(self.plug.clock[0]), time.time(), delta=5)
+        state = self.post("wemo/weekly", days=list(range(7)), time="21:00", on=False)
+        self.assertEqual([r[:3] for r in self.on_plug()[2:]], [(d, 75600, 0) for d in range(1, 8)])
+        # what was there before stays
+        self.assertEqual(self.plug.query("SELECT Name, State FROM RULES WHERE RuleID = 4"),
+                         [("Old rule", "0")])
+        self.assertEqual(self.plug.query("SELECT cityName FROM LOCATIONINFO"), [("Testville",)])
+        self.assertEqual(self.plug.query("SELECT count(*) FROM TARGETDEVICES"), [(2,)])
+        # the Mac itself does nothing when it is due
+        self.wemo.tick(state["upcoming"][0]["at"] + 1)
+        self.assertEqual((self.plug.sets, self.wemo.saved["skipped"]), ([], []))
+
+    def test_weekly_pause_and_delete(self):
+        self.post("wemo/weekly", **self.WEEKLY)
+        state = self.post("wemo/cancel", kind="weekly", id=1)
+        self.assertEqual((state["upcoming"], state["weekly"][0]["enabled"], self.on_plug()),
+                         ([], False, []))
+        self.post("wemo/weekly/enable", id=1, enabled=True)
+        self.assertEqual(len(self.on_plug()), 2)
+        self.assertEqual(self.post("wemo/weekly/delete", id=1)["weekly"], [])
+        self.assertEqual(self.on_plug(), [])
+        self.assertEqual(self.plug.query("SELECT Name FROM RULES"), [("Old rule",)])
+        self.post("wemo/weekly/delete", 404, id=1)
+
+    def test_weekly_on_a_plug_without_a_file(self):
+        self.plug.rules, self.plug.version = None, 0
+        self.post("wemo/weekly", **self.WEEKLY)
+        self.assertEqual((len(self.on_plug()), self.plug.version), (2, 1))
+        self.assertEqual(self.plug.query(
+            "SELECT count(*) FROM sqlite_master WHERE name NOT LIKE 'sqlite%'"), [(9,)])
+
+    def test_weekly_refused_or_forgotten_is_not_saved(self):
+        for mode in ("refuses", "forgets"):
+            self.plug.mode = mode
+            self.post("wemo/weekly", 502, **self.WEEKLY)
+            self.assertEqual(self.get("wemo")["weekly"], [])
+        self.plug.mode = "works"
+        self.plug.rules = b"not a zip"
+        self.assertIn("unknown format", self.post("wemo/weekly", 502, **self.WEEKLY)["error"])
+
+    def test_weekly_left_behind_by_a_cut_off_save_is_removed(self):
+        real = self.wemo.plug.fetch_rules
+        with mock.patch.object(self.wemo.plug, "fetch_rules", side_effect=[
+                real(), common.AppError("gone")]):
+            self.post("wemo/weekly", 502, **self.WEEKLY)
+        self.assertEqual(len(self.on_plug()), 2)
+        again = self.new_wemo(store=common.Store(self.path))
+        again.sync()
+        self.assertEqual((self.on_plug(), again.saved["rules_unsure"]), ([], False))
+
+    def test_sync_repairs_the_plug_and_moves_old_schedules(self):
+        self.wemo.sync()
+        self.assertEqual((self.plug.clock, self.plug.stores), (None, []))   # nothing of ours
+        # as saved by the version whose schedules ran on the Mac
+        self.wemo.saved["weekly"].append(
+            {"id": 9, "days": [2], "time": "07:30", "on": True, "enabled": True, "skip": 0})
+        self.wemo.sync()
+        self.assertEqual([r[:2] for r in self.on_plug()], [(4, 27000)])
+        self.plug.clock, stores = None, len(self.plug.stores)
+        self.wemo.sync()
+        self.assertTrue(self.plug.clock)
+        self.assertEqual(len(self.plug.stores), stores)     # it had them, so no write
+        self.plug.rules = None
+        self.wemo.sync()
+        self.assertEqual([r[:2] for r in self.on_plug()], [(4, 27000)])
+        self.plug.rules, self.plug.mode = None, "refuses"
+        self.wemo.sync()
+        self.assertIn("didn't accept", self.get("wemo")["weekly_error"])
+        self.plug.mode = "works"
+        self.wemo.sync()
+        self.assertIsNone(self.get("wemo")["weekly_error"])
+
+    def test_sync_when_the_plug_comes_back(self):
+        self.wemo.poll()
+        self.wemo.next_sync = 1e12
+        self.wemo.poll()
+        self.assertEqual(self.wemo.next_sync, 1e12)
+        self.wemo._failed("gone")
+        self.wemo.poll()
+        self.assertEqual(self.wemo.next_sync, 0)
+
+    def test_zone(self):
+        self.assertEqual([wemo.zone(z) for z in (0, 25200, -19800, 12600, -36000)],
+                         ["00.00", "-07.00", "05.50", "-03.50", "10.00"])
 
     def test_next_time(self):
         monday = datetime.datetime(2026, 3, 2, 12, 0).timestamp()
@@ -493,139 +563,6 @@ class WebTest(Base):
             f.write("{")
         self.assertEqual(common.Store(self.path).data, {})
         self.assertTrue(os.path.exists(self.path + ".unreadable"))
-
-
-class RuleTest(unittest.TestCase):
-    """The one-off test of schedules stored on the plug itself."""
-
-    def setUp(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        for patch in (mock.patch.object(rule_test, "BACKUPS", os.path.join(folder.name, "b")),
-                      mock.patch.object(rule_test.signal, "signal"),
-                      mock.patch("builtins.print")):
-            patch.start()
-            self.addCleanup(patch.stop)
-        self.fake = FakePlug().start()
-        self.addCleanup(self.fake.server_close)
-        self.addCleanup(self.fake.shutdown)
-        self.plug = rule_test.Plug("127.0.0.1", [self.fake.server_address[1]]).find()
-        self.before = self.fake.query("SELECT * FROM RULES")
-
-    def run_test(self, **options):
-        return rule_test.test(self.plug, *rule_test.look(self.plug), **{
-            "lead": 2, "gap": 2, "early": 1, "late": 1, "poll": .05, "whole_minute": False, **options})
-
-    def assert_put_back(self):
-        self.assertEqual(self.fake.query("SELECT * FROM RULES"), self.before)
-        self.assertEqual(self.fake.query("SELECT count(*) FROM RULEDEVICES"), [(0,)])
-        self.assertEqual(self.fake.query("SELECT cityName FROM LOCATIONINFO"), [("Testville",)])
-        self.assertFalse(os.path.exists(rule_test.pending_path()))
-
-    def test_works_and_puts_everything_back(self):
-        for on in (False, True):
-            self.fake.on = on
-            self.fake.fired.clear()
-            self.fake.sets.clear()
-            self.assertEqual(self.run_test(), "Simple Switch")
-            self.assertEqual((self.fake.on, self.fake.sets), (on, [on]))
-            self.assert_put_back()
-        self.assertEqual(self.fake.stores, [8, 9, 10, 11])
-
-    def test_looking_changes_nothing(self):
-        rule_test.look(self.plug)
-        self.assertEqual((self.fake.stores, self.fake.sets), ([], []))
-
-    def test_never_runs(self):
-        self.fake.mode = "never runs"
-        self.assertIsNone(self.run_test(lead=1, gap=0, late=.2))
-        self.assert_put_back()
-
-    def test_refused_or_forgotten(self):
-        for mode in ("refuses", "forgets"):
-            self.fake.mode = mode
-            with self.assertRaises(rule_test.Stop):
-                self.run_test(lead=1)
-            self.assert_put_back()
-
-    def test_interrupted(self):
-        with mock.patch.object(rule_test, "watch", side_effect=KeyboardInterrupt):
-            with self.assertRaises(KeyboardInterrupt):
-                self.run_test()
-        self.assert_put_back()
-
-    def test_cut_off_then_run_again(self):
-        with mock.patch.object(rule_test, "watch", side_effect=KeyboardInterrupt), \
-                mock.patch.object(rule_test, "restore"):
-            with self.assertRaises(KeyboardInterrupt):
-                self.run_test()
-        self.assertEqual(len(self.fake.query("SELECT * FROM RULES")), 3)
-        rule_test.finish_earlier(self.plug)
-        self.assert_put_back()
-
-    def test_plug_lost_before_restore(self):
-        with mock.patch.object(rule_test, "watch", side_effect=KeyboardInterrupt), \
-                mock.patch.object(rule_test.Plug, "find", side_effect=[
-                    self.plug] + [rule_test.Stop("gone")] * 4), \
-                mock.patch.object(rule_test.time, "sleep"):
-            with self.assertRaisesRegex(rule_test.Stop, "NOT back yet"):
-                self.run_test()
-        self.assertTrue(os.path.exists(rule_test.pending_path()))
-        rule_test.finish_earlier(self.plug)
-        self.assert_put_back()
-
-    def test_switched_by_something_else(self):
-        self.fake.mode = "never runs"
-        self.assertRaisesRegex(rule_test.Stop, "too early", rule_test.watch, self.plug, True,
-                               [time.time() + 60], 5, 1, .05)
-
-    def test_unknown_files_are_left_alone(self):
-        self.fake.rules = b"not a zip"
-        self.assertRaises(rule_test.Stop, rule_test.look, self.plug)
-        self.assertEqual(self.fake.stores, [])
-
-    def test_second_layout(self):
-        self.fake.runs = "Time Interval"
-        self.assertEqual(self.run_test(), "Time Interval")
-        self.assert_put_back()
-
-    def test_clock(self):
-        self.assertIn("501", self.plug.clock())
-        with mock.patch.object(rule_test.time, "timezone", 25200):
-            self.plug.set_clock()
-        self.assertAlmostEqual(int(self.fake.clock[0]), time.time(), delta=5)
-        self.assertEqual(self.fake.clock[1], "-07.00")
-        self.assertEqual([rule_test.zone(z) for z in (0, -19800, 12600, -36000)],
-                         ["00.00", "05.50", "-03.50", "10.00"])
-
-    def test_unknown_clock_command_changes_nothing(self):
-        self.fake.clock_values = ["UTC", "Other"]
-        self.assertRaisesRegex(rule_test.Stop, "other values", self.run_test)
-        self.assertEqual((self.fake.clock, self.fake.stores), (None, []))
-
-    def test_plug_without_a_rules_file(self):
-        self.fake.rules = None
-        self.fake.version = 0
-        self.assertTrue(self.run_test())
-        self.assertEqual((self.fake.stores, self.fake.on), ([1, 2], False))
-        self.assertEqual(self.fake.query("SELECT * FROM RULES"), [])
-        self.assertEqual(self.fake.query(
-            "SELECT count(*) FROM sqlite_master WHERE name NOT LIKE 'sqlite%'"), [(9,)])
-        self.assertFalse(os.path.exists(rule_test.pending_path()))
-
-    def test_plug_without_a_rules_file_refuses(self):
-        self.fake.rules, self.fake.mode = None, "refuses"
-        with mock.patch.object(rule_test.time, "sleep"), self.assertRaises(rule_test.Stop):
-            self.run_test()
-        self.assertEqual(len(self.fake.stores), 1)      # nothing to undo, so no second write
-        self.assertFalse(os.path.exists(rule_test.pending_path()))
-
-    def test_days(self):
-        data = rule_test.unpack(self.fake.rules)[1]
-        for day, expected in ((27, 1), (28, 2)):        # a Sunday and a Monday
-            when = datetime.datetime(2026, 12, day, 18, 5)
-            row = rule_test.rows(rule_test.add_rule(data, "u", when, True))["RULEDEVICES"][0]
-            self.assertEqual((row["DayID"], row["StartTime"]), (expected, 65100))
 
 
 if __name__ == "__main__":

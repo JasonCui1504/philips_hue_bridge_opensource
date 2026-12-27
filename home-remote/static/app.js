@@ -397,7 +397,7 @@ const wemo = new Side("wemo", (state) => {
   showList($("wemo-upcoming"), state.upcoming.map((u) => {
     const soon = u.seconds_left < 86400 && u.kind !== "weekly";
     const turn = `turn ${onOff(u.on)}`;
-    const verb = { weekly: "Skip once", away: "Stop" }[u.kind] || "Cancel";
+    const verb = { weekly: "Pause", away: "Stop" }[u.kind] || "Cancel";
     return {
       key: [u.kind, u.id],
       text: `${names[u.kind]}: ${turn} ${soon ? `in ${duration(wemo.left(u.seconds_left))}` : whenText(u.at)}`,
@@ -422,6 +422,9 @@ const wemo = new Side("wemo", (state) => {
         () => wemo.send("weekly/delete", { id: w.id })],
     ],
   })));
+  const weeklyError = $("weekly").querySelector(".error");
+  weeklyError.hidden = !state.weekly_error;
+  setText(weeklyError, state.weekly_error ? `Not stored on the plug yet: ${state.weekly_error}` : "");
 
   const auto = $("auto");
   if (!edited.auto) auto.elements.minutes.value = state.auto_off || "";
@@ -484,7 +487,7 @@ $("timer").addEventListener("submit", async (event) => {
 });
 
 // The two weekly forms look alike but save to different places: the Hue Bridge
-// or this Mac.
+// or the plug.
 function setUpWeekly(id, side, extra) {
   const form = $(id);
   const days = chosenDays[id];

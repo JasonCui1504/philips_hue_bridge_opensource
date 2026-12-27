@@ -23,7 +23,8 @@ ignores both.
 | Stops | Keeps working |
 |---|---|
 | The whole app, in both tabs | Hue weekly schedules: the bridge runs them |
-| Wemo timers, weekly schedules, auto-off and away mode | Hue 30-second fades already started |
+| Wemo timers, auto-off and away mode | Wemo weekly schedules: the plug runs them |
+| | Hue 30-second fades already started |
 | | Hue sleep timers already started |
 | | Wall switches, the button on the plug, and other apps |
 
@@ -42,16 +43,12 @@ auto-off for anything that is unsafe when left on, such as a heater or an iron.
 - **Auto-off** counts from the moment the plug comes on, however it was turned on.
 - **Away mode** switches the plug on and off at random within the times you set, every
   evening until you stop it. Weekly schedules and timers keep running alongside it.
-- **A weekly schedule's "Skip once"** cancels only its next time.
+- **Wemo weekly schedules** are stored on the plug. It has no clock of its own, so the
+  app sets it when you save a schedule and then every hour while the Mac is awake at
+  home. After a power cut the plug probably runs no schedules until the Mac is back,
+  and after a daylight saving change they may be an hour off until then.
 - **Finding the plug:** if it stops answering, the server tries its four ports, then
   scans the home network for the same plug by its ID. It never switches to another.
-
-## Can the plug run a schedule by itself?
-
-`Test Wemo schedule.command` finds out. It first only looks, and asks before it sets
-the plug's clock and stores a test rule on it. It keeps a backup in `~/Wemo rule backup`, watches for about
-8 minutes, then puts the plug's own rules back. If it is cut off, run it again: it
-puts them back first. The app itself never stores anything on the plug.
 
 ## Security
 

@@ -29,7 +29,7 @@ def main():
             return 0
 
     def call(path, **body):
-        conn = http.client.HTTPConnection(address, config["port"], timeout=30)
+        conn = http.client.HTTPConnection(address, config["port"], timeout=90)
         try:
             conn.request("POST" if not path.endswith("state") else "GET", "/api/" + path,
                          json.dumps(body), {"Content-Type": "application/json"})
@@ -127,6 +127,13 @@ def main():
         after = call("wemo/cancel", kind="timer", id=timer["id"])["upcoming"]
         check("countdown timer added and cancelled",
               {u["id"] for u in after if u["kind"] == "timer"} == old)
+        old = {w["id"] for w in before["weekly"]}
+        day = (time.localtime().tm_wday + 3) % 7        # days away, and deleted at once
+        added = [w for w in call("wemo/weekly", days=[day], time="12:00", on=before["on"])["weekly"]
+                 if w["id"] not in old]
+        check("weekly schedule stored on the plug", len(added) == 1)
+        after = call("wemo/weekly/delete", id=added[0]["id"])["weekly"]
+        check("weekly schedule removed", {w["id"] for w in after} == old)
 
     failed = False
     for name, test in (("Hue", test_hue), ("Wemo", test_wemo)):
