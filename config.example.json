@@ -1,0 +1,6 @@
+{
+  "bridge_ip": "YOUR_BRIDGE_IP",
+  "username": "YOUR_BRIDGE_API_USERNAME",
+  "light_id": 1,
+  "port": 8180
+}

@@ -1,0 +1,9 @@
+# Bridge address and API username: never commit
+config.json
+config.json.tmp
+state.json
+state.json.tmp
+
+__pycache__/
+*.pyc
+.DS_Store
