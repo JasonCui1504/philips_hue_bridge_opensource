@@ -92,6 +92,8 @@ class BridgeHandler(Quiet):
                 b.add()
             return self.ok()
         if (self.command, path) == ("POST", "schedules"):
+            if "autodelete" in body:        # as a real first-generation bridge answers
+                return self.error(6, "parameter, autodelete, not available")
             assert len(body["name"]) <= 32 and len(body["description"]) <= 64
             sid, b.next_id = str(b.next_id), b.next_id + 1
             b.schedules[sid] = body

@@ -56,14 +56,15 @@ class Bridge:
             reply = json.loads(data)
         except ValueError:
             raise AppError("The device at the bridge's address isn't a Hue Bridge.")
-        for item in reply if isinstance(reply, list) else ():
-            if "error" in item:
-                kind, text = item["error"].get("type"), item["error"].get("description", "")
-                if kind == 1:
-                    raise AppError("The Hue Bridge rejected the username. Check config.json.",
-                                   code="unauthorized")
-                raise AppError("The Hue Bridge refused that: %s." % text,
-                               code="not_found" if kind == 3 else "device_error")
+        errors = [i["error"] for i in reply if "error" in i] if isinstance(reply, list) else []
+        if errors:
+            kind = errors[0].get("type")
+            if kind == 1:
+                raise AppError("The Hue Bridge rejected the username. Check config.json.",
+                               code="unauthorized")
+            raise AppError("The Hue Bridge refused that: %s." % "; ".join(
+                e.get("description", "") for e in errors),
+                code="not_found" if kind == 3 else "device_error")
         return reply
 
 
@@ -175,6 +176,16 @@ class Hue:
                     raise
             del self.timers[sid]
 
+    def _drop_finished(self):
+        """Delete sleep schedules that ran, in case the bridge kept them."""
+        for sid in [s for s, t in self.timers.items() if t[1] < time.time() - 120]:
+            try:
+                self.bridge.call("DELETE", "/schedules/" + sid)
+            except AppError as e:
+                if e.code != "not_found":
+                    continue
+            del self.timers[sid]
+
     # -- commands
 
     def status(self):
@@ -261,6 +272,7 @@ class Hue:
             ids = self._targets(target)
             lights = self._lights()
             self._read_timers()
+            self._drop_finished()
             timed = {t[0] for t in self.timers.values()}
             secs, starts = minutes * 60, {}
             end = int(time.time()) + secs
@@ -285,8 +297,7 @@ class Hue:
                         "command": {
                             "address": "/api/%s/lights/%s/state" % (self.bridge.username, lid),
                             "method": "PUT", "body": {"on": False}},
-                        "localtime": "PT00:%02d:00" % minutes,
-                        "autodelete": True})
+                        "localtime": "PT00:%02d:00" % minutes})
                     sid = str(reply[0]["success"]["id"])
                     created[sid] = lid
                     self.timers[sid] = (lid, end, secs, start)
@@ -361,6 +372,7 @@ class Hue:
         """Correct the stored times if the bridge's clock was changed or lost."""
         with self.lock:
             self._read_timers()
+            self._drop_finished()
             if not self.weekly:
                 return
             shift = self._clock_shift()

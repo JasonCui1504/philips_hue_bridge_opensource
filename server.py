@@ -324,7 +324,7 @@ class Lamps:
         with self.lock:
             lights = self._read_lights()
             self._read_timers()
-            busy = {t[0] for t in self.timers.values()}
+            busy = {t[0] for t in self.timers.values() if t[1] > time.time() - 120}
             lamps, levels = [], {}
             for lid in self.known:
                 state = lights[lid]["state"]
@@ -416,7 +416,7 @@ class Lamps:
             ids = self._ids(target)
             lights = self._read_lights()
             self._read_timers()
-            busy = {t[0] for t in self.timers.values()}
+            busy = {t[0] for t in self.timers.values() if t[1] > time.time() - 120}
             secs = minutes * 60
             end = int(time.time()) + secs
             starts = {}
@@ -467,7 +467,6 @@ class Lamps:
                 "body": {"on": False},
             },
             "localtime": "PT00:%02d:00" % minutes,
-            "autodelete": True,
         })
         return str(reply[0]["success"]["id"])
 
