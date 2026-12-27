@@ -1,0 +1,5 @@
+{
+  "hue": { "bridge_ip": "YOUR_BRIDGE_IP", "username": "YOUR_BRIDGE_API_USERNAME" },
+  "wemo": { "ip": "YOUR_WEMO_IP" },
+  "port": 8190
+}

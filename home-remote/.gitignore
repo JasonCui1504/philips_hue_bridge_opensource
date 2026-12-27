@@ -1,0 +1,5 @@
+# Device addresses, the bridge username, and saved schedules: never commit
+config.json
+state.json*
+__pycache__/
+.DS_Store
