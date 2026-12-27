@@ -18,12 +18,13 @@ update; your settings and schedules are kept. `./install.sh --uninstall` removes
 `config.json` holds the addresses and username, and `state.json` the schedules. Git
 ignores both.
 
-## When the Mac sleeps or is off
+## When the Mac is asleep, off or away from home
 
 | Stops | Keeps working |
 |---|---|
-| The whole app, in both tabs | Hue sleep timers already started: the bridge ends them |
+| The whole app, in both tabs | Hue weekly schedules: the bridge runs them |
 | Wemo timers, weekly schedules, auto-off and away mode | Hue 30-second fades already started |
+| | Hue sleep timers already started |
 | | Wall switches, the button on the plug, and other apps |
 
 A Wemo action that is more than a minute late is skipped, never run late, and listed
@@ -34,6 +35,10 @@ auto-off for anything that is unsafe when left on, such as a heater or an iron.
 
 - **Hue sleep timer:** the bulb dims over the period, then a schedule on the bridge
   turns it off. Each bulb has its own. Power, brightness or a fade cancels it.
+- **Hue weekly schedules** are stored on the bridge. If its clock is wrong, the app
+  moves the stored times to match, and rechecks every 10 minutes while the Mac is
+  awake at home. If the bridge loses its time in a power cut while the Mac is away,
+  the schedules can run at the wrong time until the Mac is back.
 - **Auto-off** counts from the moment the plug comes on, however it was turned on.
 - **Away mode** switches the plug on and off at random within the times you set, every
   evening until you stop it. Weekly schedules and timers keep running alongside it.

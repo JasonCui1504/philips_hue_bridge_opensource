@@ -2,6 +2,7 @@
 import json
 import re
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 USER = "test-user"
@@ -36,7 +37,7 @@ class FakeBridge(Fake):
     def __init__(self, port=0, bulbs=2):
         super().__init__(("127.0.0.1", port), BridgeHandler)
         self.lights, self.schedules, self.writes = {}, {}, []
-        self.next_id, self.unpaired, self.fail = 1, 0, None
+        self.next_id, self.unpaired, self.fail, self.clock_error = 1, 0, None, 0
         for _ in range(bulbs):
             self.add()
 
@@ -66,6 +67,14 @@ class BridgeHandler(Quiet):
         parts = path.split("/")
         if self.command == "GET" and path in ("lights", "schedules"):
             return self.answer(json.dumps(getattr(b, path)).encode())
+        if (self.command, path) == ("GET", "config"):
+            now, form = time.time() + b.clock_error, "%Y-%m-%dT%H:%M:%S"
+            return self.answer(json.dumps({
+                "UTC": time.strftime(form, time.gmtime(now)),
+                "localtime": time.strftime(form, time.localtime(now))}).encode())
+        if self.command == "PUT" and parts[0] == "schedules" and parts[1] in b.schedules:
+            b.schedules[parts[1]].update(body)
+            return self.ok()
         if (self.command, path) == ("POST", "lights"):
             while b.unpaired:
                 b.unpaired -= 1

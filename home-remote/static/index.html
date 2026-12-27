@@ -27,6 +27,23 @@
     <h2>Upcoming</h2>
     <ul class="list"></ul>
   </section>
+  <form class="card" id="hue-weekly" hidden>
+    <h2>Weekly schedules</h2>
+    <ul class="list"></ul>
+    <div class="days" role="group" aria-label="Days"></div>
+    <div class="row">
+      <label>Time <span class="time"><input name="time" type="time" required></span></label>
+      <label>Bulbs <select name="target"></select></label>
+    </div>
+    <label>Brightness when turning on
+      <span class="slider"><input name="bri" class="bri" type="range" min="1" max="254" value="254"><output class="level"></output></span>
+    </label>
+    <div class="row">
+      <button type="submit" value="on">Add “turn on”</button>
+      <button type="submit" value="off">Add “turn off”</button>
+    </div>
+    <p class="muted small">The bridge runs these by itself, even when your Mac is away or off.</p>
+  </form>
   <form class="card" id="pair" hidden>
     <h2>Add the second bulb</h2>
     <p class="muted">The bridge lists only one bulb. Switch the other on at the wall, within a few
@@ -54,7 +71,7 @@
     <h2>Upcoming</h2>
     <ul class="list" id="wemo-upcoming"></ul>
     <p class="muted" id="wemo-none">Nothing planned</p>
-    <p class="muted small">Your Mac runs these, so it must be awake at the time.</p>
+    <p class="muted small">Your Mac runs these, so it must be awake and at home at the time.</p>
   </section>
 
   <section class="card" id="skipped" hidden>

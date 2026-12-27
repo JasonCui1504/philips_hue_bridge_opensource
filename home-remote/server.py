@@ -19,6 +19,7 @@ from wemo import PORTS, Plug, Wemo
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MAX_BODY = 2048
+CLOCK_CHECK_SECONDS = 600
 LOCAL_RANGES = [ipaddress.IPv4Network(n) for n in
                 ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8")]
 STATIC = {
@@ -125,6 +126,10 @@ HUE = {
     "blink": lambda h, b: h.blink(bulb(b)),
     "sleep": lambda h, b: h.sleep(bulb(b), need(b, "minutes", one_of(*SLEEP_MINUTES))),
     "sleep/cancel": lambda h, b: h.cancel_sleep(bulb(b)),
+    "weekly": lambda h, b: h.add_weekly(
+        bulb(b), need(b, "days", weekdays), need(b, "time", clock), need(b, "on", flag),
+        need(b, "bri", whole(1, 254))),
+    "weekly/delete": lambda h, b: h.delete_weekly(need(b, "id", whole(1, 10**9))),
     "search": lambda h, b: h.search(need(b, "serial", serial)),
 }
 WEMO = {
@@ -290,6 +295,7 @@ def main():
 
     # Listen only on the home network's address, and follow it when it changes.
     server = address = None
+    next_check = 0
     while True:
         current = lan_address(config)
         if server and current != address:
@@ -306,6 +312,14 @@ def main():
             except OSError as e:
                 server = None
                 log("can't listen on %s:%d: %s" % (current, config["port"], e))
+        if server and time.time() >= next_check:
+            next_check = time.time() + CLOCK_CHECK_SECONDS
+            try:
+                hue.sync_weekly()
+            except AppError:
+                pass            # tried again next time
+            except (KeyError, TypeError, AttributeError, IndexError, ValueError) as e:
+                log("unexpected reply from the bridge: %r" % e)
         time.sleep(5)
 
 

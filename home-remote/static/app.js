@@ -177,6 +177,7 @@ class Side {
 
 const cards = new Map();        // target -> Card
 let searched = false;
+const chosenDays = { "weekly": new Set(), "hue-weekly": new Set() };
 
 const hue = new Side("hue", (state) => {
   if (state) {
@@ -199,6 +200,7 @@ const hue = new Side("hue", (state) => {
     buttons: [["Cancel", `Cancel sleep timer for ${b.name}`, () => hue.send("sleep/cancel", { target: b.id })]],
   })));
 
+  renderHueWeekly(state);
   $("pair").hidden = !state || state.bulbs.length > 1;
   if (!$("pair").hidden) {
     const left = hue.left(state.searching);
@@ -209,6 +211,41 @@ const hue = new Side("hue", (state) => {
   }
 });
 hue.busy = () => [...cards.values()].some((card) => card.adjusting);
+
+function targetName(target) {
+  const bulbs = hue.state.bulbs;
+  if (target === ALL) return bulbs.length === 2 ? "Both" : "All";
+  return (bulbs.find((b) => b.id === target) || { name: `Bulb ${target}` }).name;
+}
+
+function percent(bri) {
+  return `${Math.max(1, Math.round(bri / 254 * 100))}%`;
+}
+
+function renderHueWeekly(state) {
+  const form = $("hue-weekly");
+  form.hidden = !cards.size;
+  for (const control of form.elements) control.disabled = !state;
+  if (!state) return;
+  showList(form.querySelector("ul"), state.weekly.map((w) => ({
+    key: w.id,
+    text: `${targetName(w.target)}, ${daysText(w.days)} at ${timeText(w.time)}: turn ${onOff(w.on)}` +
+      (w.on ? ` at ${percent(w.bri)}` : ""),
+    buttons: [["Delete", `Delete schedule ${targetName(w.target)} ${daysText(w.days)} ${timeText(w.time)}`,
+      () => hue.send("weekly/delete", { id: w.id })]],
+  })));
+  const { target, bri } = form.elements;
+  const options = [...cards.keys()].map((id) => [id, targetName(id)]);
+  if (target.dataset.options !== JSON.stringify(options)) {
+    const chosen = target.value;
+    target.replaceChildren(...options.map(([id, name]) => new Option(name, id)));
+    target.dataset.options = JSON.stringify(options);
+    if (cards.has(chosen)) target.value = chosen;
+  }
+  setText(form.querySelector(".level"), percent(Number(bri.value)));
+  form.querySelector(".level").classList.toggle("over", Number(bri.value) > 127);
+  markForms();
+}
 
 class Card {
   constructor(target) {
@@ -315,7 +352,7 @@ class Card {
       slider.value = Math.round(shown.reduce((sum, b) => sum + b.bri, 0) / shown.length);
     }
     const bri = Number(slider.value);
-    setText(this.q(".level"), `${Math.max(1, Math.round(bri / 254 * 100))}%`);
+    setText(this.q(".level"), percent(bri));
     this.q(".level").classList.toggle("over", bri > 127);
     this.el.classList.toggle("resting", !lit.length && !this.adjusting);
 
@@ -342,7 +379,6 @@ $("pair").addEventListener("submit", async (event) => {
 // ---------------------------------------------------------------- Wemo
 
 const edited = { auto: false, away: false };    // forms with changes not saved yet
-const chosenDays = new Set();
 
 const wemo = new Side("wemo", (state) => {
   for (const control of $("wemo").querySelectorAll("button, input")) control.disabled = !state;
@@ -417,18 +453,22 @@ function markForms() {
   for (const field of document.querySelectorAll(".time input")) {
     field.parentElement.classList.toggle("empty", !field.value);
   }
-  const ready = chosenDays.size > 0 && $("weekly").elements.time.value;
-  for (const button of $("weekly").querySelectorAll("[type=submit]")) button.disabled = !wemo.state || !ready;
+  for (const [id, side] of [["weekly", wemo], ["hue-weekly", hue]]) {
+    const ready = side.state && chosenDays[id].size > 0 && $(id).elements.time.value;
+    for (const button of $(id).querySelectorAll("[type=submit]")) button.disabled = !ready;
+  }
   const { start, end } = $("away").elements;
   $("away").querySelector("[type=submit]").disabled = !wemo.state || !start.value || !end.value;
 }
 
-async function tapWemo(button, path, body) {
+async function tapSide(side, button, path, body) {
   button.inert = true;
-  const done = await wemo.send(path, body);
+  const done = await side.send(path, body);
   button.inert = false;
   return done;
 }
+
+const tapWemo = (...args) => tapSide(wemo, ...args);
 
 $("plug-power").addEventListener("click", (e) => tapWemo(e.currentTarget, "power", { on: !wemo.state.on }));
 $("clear-skipped").addEventListener("click", () => wemo.send("skipped/clear"));
@@ -443,28 +483,38 @@ $("timer").addEventListener("submit", async (event) => {
     { minutes: Number(field.value), on: event.submitter.value === "on" })) field.value = "";
 });
 
-$("weekly").querySelector(".days").append(...DAYS.map((day, i) => {
-  const button = makeButton(day, day, () => {
-    if (!chosenDays.delete(i)) chosenDays.add(i);
-    button.setAttribute("aria-pressed", String(chosenDays.has(i)));
-    markForms();
+// The two weekly forms look alike but save to different places: the Hue Bridge
+// or this Mac.
+function setUpWeekly(id, side, extra) {
+  const form = $(id);
+  const days = chosenDays[id];
+  form.querySelector(".days").append(...DAYS.map((day, i) => {
+    const button = makeButton(day, day, () => {
+      if (!days.delete(i)) days.add(i);
+      button.setAttribute("aria-pressed", String(days.has(i)));
+      markForms();
+    });
+    button.setAttribute("aria-pressed", "false");
+    return button;
+  }));
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (await tapSide(side, event.submitter, "weekly", {
+      days: [...days], time: form.elements.time.value, on: event.submitter.value === "on", ...extra(form),
+    })) {
+      form.elements.time.value = "";    // the days stay, ready for the matching "off"
+      markForms();
+    }
   });
-  button.setAttribute("aria-pressed", "false");
-  return button;
+}
+setUpWeekly("weekly", wemo, () => ({}));
+setUpWeekly("hue-weekly", hue, (form) => ({
+  target: form.elements.target.value, bri: Number(form.elements.bri.value),
 }));
-$("weekly").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const form = $("weekly");
-  if (await tapWemo(event.submitter, "weekly", {
-    days: [...chosenDays], time: form.elements.time.value, on: event.submitter.value === "on",
-  })) {
-    form.elements.time.value = "";      // the days stay, ready for the matching "off"
-    markForms();
-  }
-});
+$("hue-weekly").addEventListener("input", () => renderHueWeekly(hue.state));
 
 // Return would pick the first button, "turn on", so make people choose one.
-for (const id of ["timer", "weekly"]) {
+for (const id of ["timer", "weekly", "hue-weekly"]) {
   $(id).addEventListener("keydown", (event) => {
     if (event.key !== "Enter" || event.target.tagName !== "INPUT") return;
     event.preventDefault();

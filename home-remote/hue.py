@@ -1,4 +1,5 @@
 """Hue bulbs on a first-generation bridge (v1 API, HTTP)."""
+import calendar
 import http.client
 import json
 import re
@@ -12,6 +13,24 @@ FADE_SECONDS = 30
 SEARCH_SECONDS = 60
 SLEEP_MINUTES = (10, 20, 30)
 SCHEDULE_NAME = "Home remote sleep"
+WEEKLY_NAME = "Home remote weekly"
+MAX_WEEKLY = 40
+WEEK = 7 * 1440             # minutes
+CLOCK_TOLERANCE = 2         # minutes
+
+
+def bridge_time(days, at, shift):
+    """A repeating v1 time for weekdays (0 = Monday) and HH:MM.
+
+    The bridge runs it by its own clock, which is `shift` minutes ahead of the real
+    time, so the time moves by that much, onto another weekday if need be.
+    """
+    mask, clock = 0, 0
+    for day in days:
+        moved = (day * 1440 + int(at[:2]) * 60 + int(at[3:]) + shift) % WEEK
+        mask |= 64 >> (moved // 1440)
+        clock = moved % 1440
+    return "W%03d/T%02d:%02d:00" % (mask, clock // 60, clock % 60)
 
 
 class Bridge:
@@ -63,6 +82,7 @@ class Hue:
         self.lock = threading.RLock()
         self.ids = []
         self.fades = {}         # light ID: (direction, monotonic end)
+        self.weekly = {}        # schedule ID: (settings, time as stored on the bridge)
         self.timers = {}        # schedule ID: (light ID, end, seconds, starting level)
         self.loaded = False
         self.search_end = 0
@@ -78,13 +98,21 @@ class Hue:
         return lights
 
     def _read_timers(self):
-        self.timers = {}
+        self.timers, self.weekly = {}, {}
         for sid, item in self.bridge.call("GET", "/schedules").items():
             # Progress is kept in the description, so it survives a restart.
             m = re.fullmatch(r"light=(\d+) end=(\d+) secs=(\d+) from=(\d+)",
                              item.get("description", ""))
             if item.get("name") == SCHEDULE_NAME and m:
                 self.timers[sid] = (m[1], int(m[2]), max(1, int(m[3])), int(m[4]))
+            m = re.fullmatch(r"target=(\w+) days=([0-6]+) at=(\d\d:\d\d)",
+                             item.get("description", ""))
+            if item.get("name") == WEEKLY_NAME and m:
+                body = item["command"]["body"]
+                self.weekly[sid] = ({
+                    "id": int(sid), "target": m[1], "days": [int(d) for d in m[2]],
+                    "time": m[3], "on": body["on"], "bri": body.get("bri")},
+                    item.get("localtime", ""))
 
     def _targets(self, target):
         if not self.loaded or (target != ALL and target not in self.ids):
@@ -176,6 +204,8 @@ class Hue:
                 })
             self._keep_levels(levels)
             return {"bulbs": bulbs,
+                    "weekly": sorted((w for w, _ in self.weekly.values()),
+                                     key=lambda w: (w["time"], w["id"])),
                     "searching": max(0, round(self.search_end - time.monotonic()))}
 
     def power(self, target, on):
@@ -287,6 +317,62 @@ class Hue:
             for lid, timer in timers.items():
                 if timer and lights[lid]["state"]["on"]:
                     self._put(lid, bri=self._dimmed(timer))
+
+    # -- weekly schedules, which the bridge runs without this Mac
+
+    def _clock_shift(self):
+        """How many minutes the bridge's clock is ahead of the Mac's.
+
+        An old bridge can lose the time or sit in the wrong time zone.
+        """
+        config = self.bridge.call("GET", "/config")
+        for key in ("localtime", "UTC"):        # without a time zone it has only UTC
+            try:
+                clock = calendar.timegm(time.strptime(config.get(key), "%Y-%m-%dT%H:%M:%S"))
+            except (TypeError, ValueError):
+                continue
+            return round((clock - calendar.timegm(time.localtime())) / 60)
+        raise AppError("The Hue Bridge didn't report its clock, so it can't run a schedule.")
+
+    def add_weekly(self, target, days, at, on, bri):
+        with self.lock:
+            self._targets(target)
+            self._read_timers()
+            if len(self.weekly) >= MAX_WEEKLY:
+                raise AppError("Too many schedules. Delete one first.", 409, "full")
+            days = sorted(days)
+            path = "/groups/0/action" if target == ALL else "/lights/%s/state" % target
+            self.bridge.call("POST", "/schedules", {
+                "name": WEEKLY_NAME,
+                "description": "target=%s days=%s at=%s" % (target, "".join(map(str, days)), at),
+                "command": {"address": "/api/%s%s" % (self.bridge.username, path),
+                            "method": "PUT",
+                            "body": {"on": True, "bri": bri} if on else {"on": False}},
+                "localtime": bridge_time(days, at, self._clock_shift())})
+
+    def delete_weekly(self, wid):
+        with self.lock:
+            self._read_timers()
+            if str(wid) not in self.weekly:     # never delete another app's schedule
+                raise AppError("That schedule no longer exists.", 404, "not_found")
+            self.bridge.call("DELETE", "/schedules/%d" % wid)
+
+    def sync_weekly(self):
+        """Correct the stored times if the bridge's clock was changed or lost."""
+        with self.lock:
+            self._read_timers()
+            if not self.weekly:
+                return
+            shift = self._clock_shift()
+            for sid, (w, stored) in self.weekly.items():
+                near = {bridge_time(w["days"], w["time"], shift + d)
+                        for d in range(1 - CLOCK_TOLERANCE, CLOCK_TOLERANCE)}
+                if stored not in near:
+                    log("bridge clock changed, correcting weekly schedule %s" % sid)
+                    self.bridge.call("PUT", "/schedules/" + sid, {
+                        "localtime": bridge_time(w["days"], w["time"], shift)})
+
+    # -- pairing
 
     def search(self, serial):
         with self.lock:

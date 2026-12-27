@@ -85,7 +85,7 @@ class HueTest(Base):
     def test_state(self):
         self.bridge.lights["2"]["state"]["reachable"] = False
         same = {"on": True, "bri": 200, "fade": None, "sleep": None}
-        self.assertEqual(self.get("hue"), {"searching": 0, "bulbs": [
+        self.assertEqual(self.get("hue"), {"searching": 0, "weekly": [], "bulbs": [
             {"id": "1", "name": "Lux Lamp 1", "reachable": True, **same},
             {"id": "2", "name": "Lux Lamp 2", "reachable": False, **same}]})
 
@@ -179,6 +179,51 @@ class HueTest(Base):
         self.post("hue/sleep", target="all", minutes=10)
         self.post("hue/sleep/cancel", target="all")
         self.assertEqual(list(self.bridge.schedules), ["99"])
+
+    WEEKLY = {"target": "all", "days": [6, 0], "time": "18:05", "on": True, "bri": 120}
+
+    def test_weekly_is_stored_on_the_bridge(self):
+        state = self.post("hue/weekly", **self.WEEKLY)
+        self.assertEqual(state["weekly"], [{**self.WEEKLY, "days": [0, 6], "id": 1}])
+        (item,) = self.bridge.schedules.values()
+        self.assertEqual(item["localtime"], "W065/T18:05:00")       # Monday 64, Sunday 1
+        self.assertEqual(item["command"], {"address": "/api/%s/groups/0/action" % USER,
+                                           "method": "PUT", "body": {"on": True, "bri": 120}})
+        self.assertNotIn("autodelete", item)
+        self.post("hue/weekly", **{**self.WEEKLY, "target": "2", "on": False})
+        item = self.bridge.schedules["2"]
+        self.assertEqual((item["command"]["address"], item["command"]["body"]),
+                         ("/api/%s/lights/2/state" % USER, {"on": False}))
+        self.assertEqual(self.new_hue().status()["weekly"], self.get("hue")["weekly"])
+
+    def test_weekly_delete_only_our_own(self):
+        self.bridge.schedules["99"] = {"name": "Wake up"}
+        self.post("hue/weekly", **self.WEEKLY)
+        self.post("hue/sleep", target="all", minutes=10)
+        self.post("hue/power", target="all", on=False)      # cancels sleep, not weekly
+        self.post("hue/weekly/delete", 404, id=99)
+        self.assertEqual(self.post("hue/weekly/delete", id=1)["weekly"], [])
+        self.assertEqual(list(self.bridge.schedules), ["99"])
+
+    def test_bridge_time(self):
+        for days, at, shift, expected in (
+                ([0, 1, 2, 3, 4, 5, 6], "18:00", 0, "W127/T18:00:00"),
+                ([0], "23:30", 60, "W032/T00:30:00"),               # into Tuesday
+                ([0], "00:30", -60, "W001/T23:30:00"),              # back to Sunday
+                ([4], "12:00", -3 * 1440 - 90, "W032/T10:30:00"),   # days behind
+                ([4], "12:00", hue.WEEK * 52 + 5, "W004/T12:05:00")):
+            self.assertEqual(hue.bridge_time(days, at, shift), expected)
+
+    def test_weekly_follows_the_bridge_clock(self):
+        self.bridge.clock_error = 86400
+        self.post("hue/weekly", **self.WEEKLY)
+        self.assertEqual(self.bridge.schedules["1"]["localtime"], "W096/T18:05:00")
+        self.hue.sync_weekly()
+        self.assertEqual(len(self.bridge.writes), 1)        # nothing to correct
+        self.bridge.clock_error = 0
+        self.hue.sync_weekly()
+        self.assertEqual(self.bridge.schedules["1"]["localtime"], "W065/T18:05:00")
+        self.assertEqual(self.get("hue")["weekly"][0]["time"], "18:05")
 
     def test_pairing(self):
         del self.bridge.lights["2"]
@@ -394,6 +439,7 @@ class WebTest(Base):
                 ("hue/brightness", {"target": "1", "bri": 0}), ("hue/power", {"target": "1", "on": 1}),
                 ("hue/brightness", {"target": "1", "bri": 255}), ("hue/blink", {"target": "1/../2"}),
                 ("hue/sleep", {"target": "1", "minutes": 15}), ("hue/search", {"serial": "xyz"}),
+                ("hue/weekly", {**day, "target": "1", "bri": 0}), ("hue/weekly", {**day, "bri": 9}),
                 ("wemo/power", {}), ("wemo/timer", {"minutes": 0, "on": True}),
                 ("wemo/timer", {"minutes": 1441, "on": True}), ("wemo/timer", {"minutes": True, "on": True}),
                 ("wemo/weekly", {**day, "days": []}), ("wemo/weekly", {**day, "days": [7]}),

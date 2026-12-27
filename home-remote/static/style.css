@@ -71,11 +71,11 @@ button {
 button:active { background: var(--key-down); }
 button:disabled { opacity: .4; }
 button[aria-pressed="true"], .on.lit { background: var(--accent); color: var(--ink); }
-button:focus-visible, input:focus-visible { outline: 3px solid var(--text); outline-offset: 2px; }
+button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px solid var(--text); outline-offset: 2px; }
 svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 
 label { color: var(--muted); font-size: 16px; }
-input:not([type="range"]) {
+input:not([type="range"]), select {
   -webkit-appearance: none;
   appearance: none;
   display: block;
@@ -117,7 +117,9 @@ input::-webkit-date-and-time-value { margin: 0; text-align: left; }
 .power { flex: none; display: grid; place-items: center; width: 66px; height: 66px; border-radius: 50%; }
 .power svg { width: 30px; }
 .unreachable .status { color: #ff9c8a; }
-.slider { position: relative; }
+.slider { position: relative; display: block; }
+label .slider { margin-top: 6px; }
+.level { color: var(--text); font-size: 17px; }
 .level {
   position: absolute;
   top: 0;

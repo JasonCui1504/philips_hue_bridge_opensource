@@ -92,6 +92,13 @@ def main():
                 if not b["on"]:
                     call("hue/power", target=b["id"], on=False)
             print("      Bulbs put back as they were.")
+        old = {w["id"] for w in call("hue/state")["weekly"]}
+        day = (time.localtime().tm_wday + 3) % 7        # days away, and deleted at once
+        added = [w for w in call("hue/weekly", target="all", days=[day], time="12:00", on=False,
+                                 bri=1)["weekly"] if w["id"] not in old]
+        check("weekly schedule stored on the bridge", len(added) == 1)
+        after = call("hue/weekly/delete", id=added[0]["id"])["weekly"]
+        check("weekly schedule removed", {w["id"] for w in after} == old)
         if len(bulbs) < 2:
             print("NOTE  Only one bulb is paired. Open the Hue tab and use \"Search for bulb\".")
         if len(usable) < len(bulbs):
