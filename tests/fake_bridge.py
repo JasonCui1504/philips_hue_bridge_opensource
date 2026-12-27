@@ -17,6 +17,7 @@ class FakeBridge(ThreadingHTTPServer):
             self.add_light()
         self.zone_offset = 0        # seconds from the real local time
         self.clock_error = 0
+        self.timezone = "Europe/Paris"      # "none" is a bridge that was never told
         self.button_polls = 0
         self.unpaired = 0       # bulbs that the next search will find
         self.schedules = {}
@@ -90,10 +91,17 @@ class FakeHandler(BaseHTTPRequestHandler):
             now, form = time.time() + b.clock_error, "%Y-%m-%dT%H:%M:%S"
             return self.reply({
                 "UTC": time.strftime(form, time.gmtime(now)),
-                "localtime": time.strftime(form, time.localtime(now + b.zone_offset))})
+                "timezone": b.timezone, "localtime": "none" if b.timezone == "none" else
+                time.strftime(form, time.localtime(now + b.zone_offset))})
+        if (self.command, path) == ("PUT", "config"):
+            b.timezone = body["timezone"]
+            return self.reply([{"success": {"/config/timezone": b.timezone}}])
         if (self.command, path) == ("GET", "schedules"):
             return self.reply(b.schedules)
         if (self.command, path) == ("POST", "schedules"):
+            if b.timezone == "none":
+                return self.error(7, "Cannot set parameter localtime because timezone has not "
+                                     "been configured")
             if "autodelete" in body:        # as a real first-generation bridge answers
                 return self.error(6, "parameter, autodelete, not available")
             if len(body["name"]) > 32 or len(body["description"]) > 64:

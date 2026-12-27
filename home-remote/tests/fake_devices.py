@@ -44,6 +44,7 @@ class FakeBridge(Fake):
         super().__init__(("127.0.0.1", port), BridgeHandler)
         self.lights, self.schedules, self.writes = {}, {}, []
         self.next_id, self.unpaired, self.fail, self.clock_error = 1, 0, None, 0
+        self.timezone = "Europe/Paris"      # "none" is a bridge that was never told
         self.presses = 1        # requests for a username before the button is pressed
         for _ in range(bulbs):
             self.add()
@@ -82,7 +83,11 @@ class BridgeHandler(Quiet):
             now, form = time.time() + b.clock_error, "%Y-%m-%dT%H:%M:%S"
             return self.answer(json.dumps({
                 "UTC": time.strftime(form, time.gmtime(now)),
-                "localtime": time.strftime(form, time.localtime(now))}).encode())
+                "timezone": b.timezone, "localtime": "none" if b.timezone == "none" else
+                time.strftime(form, time.localtime(now))}).encode())
+        if (self.command, path) == ("PUT", "config"):
+            b.timezone = body["timezone"]
+            return self.ok()
         if self.command == "PUT" and parts[0] == "schedules" and parts[1] in b.schedules:
             b.schedules[parts[1]].update(body)
             return self.ok()
@@ -92,6 +97,9 @@ class BridgeHandler(Quiet):
                 b.add()
             return self.ok()
         if (self.command, path) == ("POST", "schedules"):
+            if b.timezone == "none":
+                return self.error(7, "Cannot set parameter localtime because timezone has not "
+                                     "been configured")
             if "autodelete" in body:        # as a real first-generation bridge answers
                 return self.error(6, "parameter, autodelete, not available")
             assert len(body["name"]) <= 32 and len(body["description"]) <= 64

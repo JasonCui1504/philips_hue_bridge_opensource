@@ -40,7 +40,8 @@ auto-off for anything that is unsafe when left on, such as a heater or an iron.
 
 - **Hue sleep timer:** the bulb dims over the period, then a schedule on the bridge
   turns it off. Each bulb has its own. Power, brightness or a fade cancels it.
-- **Hue weekly schedules** are stored on the bridge. If its clock is wrong, the app
+- **Hue weekly schedules** are stored on the bridge. If it has no time zone, the app
+  gives it the Mac's, because it refuses schedules without one. If its clock is wrong, the app
   moves the stored times to match, and rechecks every 10 minutes while the Mac is
   awake at home. If the bridge loses its time in a power cut while the Mac is away,
   the schedules can run at the wrong time until the Mac is back.
