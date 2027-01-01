@@ -1,5 +1,8 @@
 # Device addresses, the bridge username, and saved schedules: never commit
 config.json
 state.json*
+# The WalkingPad identifier and the packages its test installs
+walk.json*
+.venv/
 __pycache__/
 .DS_Store

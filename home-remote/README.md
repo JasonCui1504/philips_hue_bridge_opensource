@@ -59,6 +59,13 @@ elsewhere. It accepts a fixed list of commands and refuses requests from other
 websites. There is no password, so anyone on your Wi-Fi can use the page. Never
 forward a router port to it.
 
+## WalkingPad connection test
+
+Double-click `Test WalkingPad.command` to check that the Mac can reach a KingSmith
+WalkingPad over Bluetooth. It finds the pad, connects and prints its status. It refuses
+every other command, so it can't move the belt. It needs Python 3.10 or later, and keeps
+its packages in `.venv` and the pad's identifier in `walk.json`, both ignored by git.
+
 ## Tests
 
 ```bash

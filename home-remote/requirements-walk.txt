@@ -1,0 +1,4 @@
+walkingpad-controller[wilink]==1.2.2
+bleak==3.1.0
+bleak-retry-connector==4.7.1
+ph4-walkingpad==1.0.2
